@@ -224,9 +224,15 @@ done < <(FZF_COLUMNS=30 "$here/src/agents" --list)
 k() { FZF_INPUT_LABEL="$1" FZF_QUERY="${2:-}" AGENTS_ENTER=jump AGENTS_FOOTER=keys \
   AGENTS_M=open-m AGENTS_N=open-n AGENTS_D=open-d "$here/src/agents" --key "${@:3}"; }
 shown="$("$here/src/agents" --list | grep "^$b" | cut -f3)"; [ "$shown" = "Fix login" ] || fail "hidden name field: $shown"
-[ "$(k ' filter ' '' m "$b")" = open-m ] && [ "$(k ' filter ' '' n "$b")" = open-n ] || fail "m/n did not open on an agent"
+wm="$(t new-window -d -P -F '#{pane_id}' -t side: cat)"; TMUX_PANE=$wm "$here/src/agent-state" running </dev/null
+[ "$(k ' filter ' '' m "$wm")" = open-m ] && [ "$(k ' filter ' '' n "$b")" = open-n ] || fail "m/n did not open on an agent"
+t kill-pane -t "$wm"
 [ -z "$(k ' filter ' '' m -work)" ] || fail "m opened on a heading"
 [ "$(k ' filter ' '' n -work)" = open-n ] || fail "n did not open on a heading"
+# m refuses an agent waiting on you: typed into its question, it would answer it.
+wq="$(t new-window -d -P -F '#{pane_id}' -t side: cat)"; TMUX_PANE=$wq "$here/src/agent-state" input </dev/null
+k ' filter ' '' m "$wq" | grep -q 'waiting on you' || fail "m opened on a waiting agent"
+t kill-pane -t "$wq"
 # n on a heading renames its tmux session; it can't go nameless or take a name in use.
 t new-session -d -s tmp 'sleep 600'
 [ "$(k ' rename · tmp ' tmp enter -tmp tmp)" = change-footer:keys ] || fail "untouched session rename did something"
@@ -243,6 +249,8 @@ k ' filter ' '' message "$(printf '%030d' 0)" | grep -q '^ message · 0\{23\}…
 [ -z "$(t show -pv -t "$b" @agent_name 2>/dev/null)" ] || fail "untouched rename froze the title"
 k ' rename · Fix login ' 'Fix it' enter "$b" 'Fix login' | grep -q 'renamed to .*Fix it' || fail "rename footer"
 [ "$(t show -pv -t "$b" @agent_name)" = 'Fix it' ] || fail "inline rename not set"
+"$here/src/agents" --rename "$b" $'Fix\tit'
+[ "$(t show -pv -t "$b" @agent_name)" = 'Fix it' ] || fail "rename kept a tab, which splits the panel's records"
 k ' rename · Fix it ' '' enter "$b" 'Fix it' | grep -q 'name reset' || fail "reset footer"
 [ -z "$(t show -pv -t "$b" @agent_name 2>/dev/null)" ] || fail "inline reset kept the name"
 mp="$(t new-window -d -P -F '#{pane_id}' -t side: cat)"
@@ -283,6 +291,10 @@ kw ' remove · sleeper ' '' enter "$p2" sleeper | grep -q 'worktree stays: it ha
 rm "$wt/new"; gk "$wt" commit -q --allow-empty -m two; p1="$(wp)"
 kw ' remove · sleeper ' '' enter "$p1" sleeper | grep -q 'worktree stays: it has unpushed commits' || fail "unpushed worktree offered for removal"
 gk "$wt" push -q origin wt; p1="$(wp)"
+# git worktree remove deletes ignored files too (a .env), so those keep it.
+echo .env >>"$kt/repo/.git/info/exclude"; touch "$wt/.env"
+kw ' remove · sleeper ' '' enter "$p1" sleeper | grep -q 'worktree stays: it has ignored files: .env' || fail "worktree with ignored files offered for removal"
+rm "$wt/.env"; p1="$(wp)"
 kw ' remove · sleeper ' '' enter "$p1" sleeper | grep -q 'removed .*sleeper' && [ -f "$kt/st/worktree" ] || fail "clean worktree not offered for removal"
 # The tick asks once the kill's field has closed, and only once.
 [ -z "$(AGENTS_W=ask-w FZF_PROMPT='› ' AGENTS_STATE="$kt/st" "$here/src/agents" --tick | grep ask-w)" ] || fail "tick asked inside the kill field"
@@ -643,12 +655,22 @@ TMUX_PANE=$a "$here/src/agent-state" clear </dev/null; sleep 0.3
 kill -0 "$wp" 2>/dev/null && { kill "$wp"; fail "wait outlived its agent"; }
 "$here/src/agent-state" wait "$a" clear || fail "wait clear on a gone agent"
 TMUX_PANE=$a "$here/src/agent-state" running </dev/null
+# A change whose signal it missed (another waiter took it) still ends the wait.
+"$here/src/agent-state" wait "$a" done & wp=$!; sleep 0.3
+t set -p -t "$a" @agent_state done
+for _ in $(seq 30); do kill -0 "$wp" 2>/dev/null || break; sleep 0.1; done
+kill -0 "$wp" 2>/dev/null && { kill "$wp"; fail "wait missed a change it was not signalled"; }
+TMUX_PANE=$a "$here/src/agent-state" running </dev/null
 # prompt: types into a working agent; a pane that is no agent, or one waiting
 # on you, is refused (the text would answer its question).
 pc="$(t new-window -d -P -F '#{pane_id}' -t side: cat)"
 "$here/src/agent-state" prompt "$pc" hello && fail "prompt accepted an untagged pane"
 TMUX_PANE=$pc "$here/src/agent-state" input </dev/null
 "$here/src/agent-state" prompt "$pc" hello && fail "prompt typed into a waiting agent"
+# y marks it working: no hook fires until the approved tool ends.
+"$here/src/agents" --approve "$pc"
+[ "$(t display -p -t "$pc" '#{@agent_state}')" = running ] || fail "approve left the agent waiting"
+TMUX_PANE=$pc "$here/src/agent-state" input </dev/null
 TMUX_PANE=$pc "$here/src/agent-state" running </dev/null
 "$here/src/agent-state" prompt "$pc" hello || fail "prompt refused a working agent"
 sleep 0.3; t capture-pane -p -t "$pc" | grep -q '^hello$' || fail "prompt text not typed"
@@ -759,6 +781,13 @@ G "$tmp/cl" branch old
 nb3="$(new --dir "$tmp/cl" --branch old --agent "$tmp/bin/claude")" || fail "agents-new on an existing branch"
 [ "$(G "$cl-worktrees/old" branch --show-current)" = old ] || fail "existing branch not checked out in its worktree"
 new --dir "$tmp/cl" --branch 'a..b' --agent "$tmp/bin/claude" 2>/dev/null && fail "agents-new took a bad branch name"
+# A branch only on origin is checked out, tracking it, not made anew off main.
+G "$tmp/up" checkout -q -b theirs && G "$tmp/up" commit -q --allow-empty -m theirs && G "$tmp/up" checkout -q -
+G "$tmp/cl" fetch -q origin
+nb4="$(new --dir "$tmp/cl" --branch theirs --agent "$tmp/bin/claude")" || fail "agents-new on origin's branch"
+[ "$(G "$cl-worktrees/theirs" rev-parse HEAD)" = "$(G "$tmp/up" rev-parse theirs)" ] || fail "origin's branch made anew"
+[ "$(G "$cl-worktrees/theirs" rev-parse --abbrev-ref '@{u}')" = origin/theirs ] || fail "origin's branch not tracked"
+t kill-pane -t "$nb4"
 # The where step: the running agents' folders, a worktree as its main
 # checkout, then each @agents_roots folder's subfolders.
 mkdir -p "$tmp/roots/one" "$tmp/roots/two" "$tmp/roots/one-worktrees"

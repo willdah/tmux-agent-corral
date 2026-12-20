@@ -58,6 +58,7 @@ if -F '#{m/r:^[0-9]+$,#{@agent_c_running}}' { set -gF @agent_c_running 'colour#{
 if -F '#{m/r:^[0-9]+$,#{@agent_c_done}}'    { set -gF @agent_c_done    'colour#{@agent_c_done}' }
 if -F '#{m/r:^[0-9]+$,#{@agent_c_text}}'    { set -gF @agent_c_text    'colour#{@agent_c_text}' }
 if -F '#{m/r:^[0-9]+$,#{@agent_c_dim}}'     { set -gF @agent_c_dim     'colour#{@agent_c_dim}' }
+if -F '#{m/r:^[0-9]+$,#{@agent_c_border}}'  { set -gF @agent_c_border  'colour#{@agent_c_border}' }
 
 # The panel groups its rows under each tmux session's name when this is on;
 # g in the panel toggles it.

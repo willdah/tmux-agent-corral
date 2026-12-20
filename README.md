@@ -66,11 +66,11 @@ Inside the panel:
 | Key | Action |
 |-----|--------|
 | `↵` | jump to the agent (the popup closes; the docked panel keeps focus) |
-| `y` | approve: sends Enter, and only to an agent that is waiting |
-| `m` | type a message to it, right in the panel (↵ sends, esc cancels) |
+| `y` | approve: sends Enter, and only to an agent that is waiting; it then shows as working |
+| `m` | type a message to it, right in the panel (↵ sends, esc cancels); not to one waiting on you, where it would answer the question |
 | `s` | stop: sends Escape (C-c to Copilot), and only to an agent that is working |
 | `n` | give it a name, starting from the one it shows (empty resets to the agent's own title) |
-| `x` | remove it: close its pane, once you confirm with ↵ (esc cancels); the last pane takes its window, the last window its session. If the agent was in a git worktree that has no changes, no unpushed commits and no other pane in it, a second ↵ removes the worktree too (its branch stays) |
+| `x` | remove it: close its pane, once you confirm with ↵ (esc cancels); the last pane takes its window, the last window its session. If the agent was in a git worktree that has no changes, no untracked or ignored files (a `.env`), no unpushed commits and no other pane in it, a second ↵ removes the worktree too (its branch stays) |
 | `c` | start a new agent in a window of its own: pick a folder, a worktree if it's a git repo, the session to add it to, the agent, and a first prompt or none (see [Start a new agent](docs/new-agents.md)); not in the docked panel's key hints, but works there |
 | `/` | filter the list; the action keys type while it's open, and `//` or `Esc` closes it |
 | `g` | group by tmux session (the session with the most urgent agent first, each heading counting its agents by state); not in the docked panel's key hints, but works there |

@@ -13,7 +13,8 @@
 #   worktree in a git repo, where to run: the checkout itself or one of its
 #            worktrees, or + new worktree: a new branch, made at
 #            <repo>-worktrees/<branch, / as -> from origin's default branch
-#            (else HEAD); an existing branch gets a worktree of its own
+#            (else HEAD); an existing branch, local or origin's, gets a
+#            worktree of its own
 #   session  the tmux session to add the window to: the one you're in, any
 #            other, or + new session
 #   agent    a launch profile (@agents_launch_<name>, see --profiles) whose
@@ -89,6 +90,9 @@ worktree_for() {
   [ ! -e "$p" ] || { printf '%s is already there' "$p"; return 1; }
   if git -C "$m" show-ref -q --verify "refs/heads/$b"; then
     out="$(git -C "$m" worktree add -q "$p" "$b" 2>&1)" || { printf '%s' "${out##*$'\n'}"; return 1; }
+  # Someone else's branch: check it out, tracking origin's, not a new one off main.
+  elif git -C "$m" show-ref -q --verify "refs/remotes/origin/$b"; then
+    out="$(git -C "$m" worktree add -q --track -b "$b" "$p" "origin/$b" 2>&1)" || { printf '%s' "${out##*$'\n'}"; return 1; }
   else
     # --no-track: the new branch is yours, not a copy of main to push back.
     base="$(git -C "$m" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)" || base=HEAD
