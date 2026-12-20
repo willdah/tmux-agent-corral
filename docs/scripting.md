@@ -10,7 +10,7 @@ The protocol is one script. `agent-state <input|running|done|idle|clear> [harnes
 ~/.config/tmux/agents/src/agent-state running codex
 ```
 
-The built-in ones live in `harnesses/<name>/`: an `adapter.sh` that says how to pass a first prompt, which key interrupts it and how the panel marks it (`ICON`, one single-width character, on `COLOR`, a `#rrggbb` brand colour; without them the panel shows the name's first letter, dimmed), next to the hook it installs (`copilot/hooks.json`, `pi/extension.ts`, and `claude/install`, which merges Claude's into `settings.json`). A new folder there is a new built-in harness.
+The built-in ones live in `harnesses/<name>/`: an `adapter.sh` that says how to pass a first prompt, which key interrupts it, which keys answer a permission dialog always-allow and deny (`APPROVE_ALWAYS`, `DENY`; empty when it has none) and how the panel marks it (`ICON`, one single-width character, on `COLOR`, a `#rrggbb` brand colour; without them the panel shows the name's first letter, dimmed), next to the hook it installs (`copilot/hooks.json`, `pi/extension.ts`, and `claude/install`, which merges Claude's into `settings.json`). A new folder there is a new built-in harness.
 
 ## Wait for an agent and prompt it
 
@@ -43,7 +43,7 @@ p=$(agents-new --dir ~/src/app --branch fix/flaky --agent claude --prompt "find 
 
 ## Find a pane
 
-`agents --rows` prints one tab-separated record per agent in the panel's order: rank (0 needs you, 1 finished, 2 idle, 3 working), since (epoch), pane id, state, harness, project, name, session, note (empty when none). With grouping on, a heading record leads each session: rank `H`, its counts by rank in the state field, `-<session>` as the id.
+`agents --rows` prints one tab-separated record per agent in the panel's order: rank (0 needs you, 1 finished, 2 idle, 3 working), since (epoch), pane id, state, harness, project, name, session, note (empty when none). With grouping on, a heading record leads each session: rank `H`, its counts by rank in the state field, `-<session>` as the id. `@agents_hide_idle` doesn't apply: idle agents are listed too.
 
 ```sh
 agents --rows | awk -F'\t' '$4 == "input" { print $3 }'   # every pane waiting on you

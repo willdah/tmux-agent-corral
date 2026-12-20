@@ -170,6 +170,29 @@ h="$(NO_COLOR=1 FZF_COLUMNS=14 "$here/src/agents" --list | grep '^-work' | cut -
 [ "${#h}" -le 7 ] || fail "group heading wider than the panel: $h"
 t set -g @agents_group on; "$here/src/agents" --group
 [ "$(t show -gv @agents_group)" = off ] || fail "--group did not turn grouping off"
+# i: idle rows leave the list, but not the counts or --rows; grouped, a
+# heading left with only idle rows goes too. With all of them hidden, a line
+# says so.
+lz="$(t new-session -d -P -F '#{pane_id}' -s lazy 'sleep 600')"
+TMUX_PANE=$lz "$here/src/agent-state" idle </dev/null; TMUX_PANE=$c "$here/src/agent-state" idle </dev/null
+t set -g @agents_hide_idle off; "$here/src/agents" --idle
+[ "$(t show -gv @agents_hide_idle)" = on ] || fail "--idle did not hide idle rows"
+"$here/src/agents" --list | grep -q "^$c" && fail "a hidden idle row is listed"
+"$here/src/agents" --list | grep "^$b" >/dev/null || fail "hiding idle rows hid a waiting one"
+[ "$("$here/src/agents" --rows | grep -c "	idle	")" = 2 ] || fail "--rows left out hidden rows"
+mkdir "$tmp/hide"; AGENTS_STATE="$tmp/hide" "$here/src/agents" --list0 >/dev/null
+[ "$(cut -d' ' -f5 "$tmp/hide/sum")" = 2 ] || fail "hidden rows left the counts: $(cat "$tmp/hide/sum")"
+grep -q "$c" "$tmp/hide/rows" && fail "the panel's rows kept a hidden one"
+t set -g @agents_group on
+"$here/src/agents" --list | grep -q '^-lazy' && fail "a heading of idle rows only is listed"
+"$here/src/agents" --list | grep '^-work' | grep -q 'zᶻ1' || fail "a heading lost its hidden row's count"
+"$here/src/agents" --rows | grep -q '	-lazy	' || fail "--rows left out a hidden heading"
+t set -g @agents_group off
+: >"$tmp/hide/rows"; echo '1 0 0 0 3 0' >"$tmp/hide/sum"
+[ "$(NO_COLOR=1 AGENTS_STATE="$tmp/hide" "$here/src/agents" --frame | tr '\0' '\n')" = '-	  3 idle agents hidden; i shows them' ] || fail "all hidden: $(NO_COLOR=1 AGENTS_STATE="$tmp/hide" "$here/src/agents" --frame)"
+"$here/src/agents" --idle
+[ "$(t show -gv @agents_hide_idle)" = off ] && "$here/src/agents" --list | grep "^$c" >/dev/null || fail "--idle did not show idle rows again"
+t kill-session -t lazy; TMUX_PANE=$c "$here/src/agent-state" done </dev/null
 t select-pane -t "$b" -T '✳ Fix login'
 "$here/src/agents" --list | grep "^$b" | grep -q 'mFix login' || fail "title not shown"
 "$here/src/agents" --list | grep "^$a" | grep -q 'mwork ' || fail "untitled row lost its place"
@@ -498,8 +521,8 @@ lit || fail "refocused panel's title not marked: $(title)"
 t capture-pane -p -t "$p" | grep -q 'need you' || fail "no summary in the docked panel: $(t capture-pane -p -t "$p")"
 # The key hints sit in their own box, a line per group: agent, agents, panel.
 keys="$(t capture-pane -p -t "$p" | sed -n '/─ keys ─/,/╰/p')"
-grep -q '│ *↵ jump  y approve  m msg  s stop *│' <<<"$keys" && grep -q '│ *n name  x remove *│' <<<"$keys" \
-  && grep -q '│ */ filter  p peek  d diff  q hide *│' <<<"$keys" || fail "key hints not a line per group in a keys box: $keys"
+grep -q '│ *↵ jump  y approve  Y always  N deny  m msg  s stop *│' <<<"$keys" && grep -q '│ *n name  x remove *│' <<<"$keys" \
+  && grep -q '│ */ filter  i idle  p peek  d diff  q hide *│' <<<"$keys" || fail "key hints not a line per group in a keys box: $keys"
 "$here/src/agents-dock" toggle "$w1"; sleep 0.5
 
 # The working rows animate while you move through the list, and no key is
@@ -560,6 +583,10 @@ t send-keys -t "$p" g; sleep 0.5
 t send-keys -t "$p" G; sleep 0.5
 [ "$(t show -gv @agents_group)" != "$grp" ] || fail "G did not group"
 t send-keys -t "$p" G; sleep 0.5
+t send-keys -t "$p" i; sleep 0.5
+[ "$(t show -gv @agents_hide_idle)" = on ] || fail "i did not hide idle rows"
+t send-keys -t "$p" i; sleep 0.5
+[ "$(t show -gv @agents_hide_idle)" = off ] || fail "a second i did not show them"
 "$here/src/agents-dock" toggle "$w1"; sleep 0.5
 t set -gu @agents_panel_key_preview \; set -gu @agents_panel_key_kill \; set -gu @agents_panel_key_group
 
@@ -675,6 +702,22 @@ t capture-pane -p -t "$ec" | grep -qF '^[' || fail "x sent no Escape"
 TMUX_PANE=$ec "$here/src/agent-state" input pi </dev/null
 "$here/src/agents" --approve "$ec"
 [ "$(t display -p -t "$ec" '#{@agent_state} #{@agent}')" = 'running pi' ] || fail "approve left the agent waiting: $(t display -p -t "$ec" '#{@agent_state} #{@agent}')"
+# Y and N: the harness's own keys, each only to a waiting agent. Claude's
+# always is the digit 2, its deny Escape, which leaves it idle; Pi has neither,
+# so it gets nothing and stays waiting.
+t send-keys -t "$ec" C-u; t clear-history -t "$ec"; t send-keys -t "$ec" -R
+TMUX_PANE=$ec "$here/src/agent-state" input claude </dev/null
+"$here/src/agents" --always "$ec"; sleep 0.3
+t capture-pane -p -t "$ec" | grep -q '2' && [ "$(t display -p -t "$ec" '#{@agent_state}')" = running ] || fail "always: $(t capture-pane -p -t "$ec" | tr '\n' ' ') $(t display -p -t "$ec" '#{@agent_state}')"
+"$here/src/agents" --deny "$ec"; sleep 0.3
+t capture-pane -p -t "$ec" | grep -qF '^[' && fail "deny sent Escape to a working agent"
+TMUX_PANE=$ec "$here/src/agent-state" input claude </dev/null
+"$here/src/agents" --deny "$ec"; sleep 0.3
+t capture-pane -p -t "$ec" | grep -qF '^[' && [ "$(t display -p -t "$ec" '#{@agent_state} #{@agent}')" = 'idle claude' ] || fail "deny: $(t display -p -t "$ec" '#{@agent_state}')"
+t send-keys -t "$ec" C-u; t clear-history -t "$ec"; t send-keys -t "$ec" -R
+TMUX_PANE=$ec "$here/src/agent-state" input pi </dev/null
+"$here/src/agents" --always "$ec"; "$here/src/agents" --deny "$ec"; sleep 0.3
+[ -z "$(t capture-pane -p -t "$ec" | tr -d '\n ')" ] && [ "$(t display -p -t "$ec" '#{@agent_state}')" = input ] || fail "pi got a guessed key: $(t capture-pane -p -t "$ec")"
 for q in $cp $ec; do t kill-pane -t "$q"; done
 grep -q sessionStart "$here/harnesses/copilot/hooks.json" && fail "copilot sessionStart hook is back: it fires after the first prompt"
 
