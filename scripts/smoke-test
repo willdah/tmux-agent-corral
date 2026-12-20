@@ -771,20 +771,20 @@ git init -q "$tmp/up"; G() { git -C "$1" -c user.name=t -c user.email=t@t -c com
 G "$tmp/up" commit -q --allow-empty -m up
 git clone -q "$tmp/up" "$tmp/cl"; G "$tmp/cl" commit -q --allow-empty -m local
 up="$(G "$tmp/up" rev-parse HEAD)" cl="$(P "$tmp/cl")"
-nb="$(new --dir "$tmp/cl" --branch feat/x --agent "$tmp/bin/claude")" || fail "agents-new --branch failed"
+nb="$(new --dir "$tmp/cl" --branch feat/x --agent "$tmp/bin/claude")" || fail "agents-new --branch failed"; said "$nb" ran:claude
 [ "$(t display -p -t "$nb" '#{session_name}|#{pane_current_path}')" = "feat-x|$cl-worktrees/feat-x" ] || fail "new worktree session: $(t display -p -t "$nb" '#{session_name}|#{pane_current_path}')"
 [ "$(G "$cl-worktrees/feat-x" rev-parse HEAD)" = "$up" ] || fail "new branch not made from origin's default branch"
 G "$cl-worktrees/feat-x" rev-parse -q --verify '@{u}' >/dev/null && fail "new branch tracks main"
-nb2="$(new --dir "$cl-worktrees/feat-x" --branch feat/x --agent "$tmp/bin/claude")"
-[ "$(t display -p -t "$nb2" '#{pane_current_path}')" = "$cl-worktrees/feat-x" ] || fail "worktree not reused from inside it"
+nb2="$(new --dir "$cl-worktrees/feat-x" --branch feat/x --agent "$tmp/bin/claude")"; said "$nb2" ran:claude
+[ "$(t display -p -t "$nb2" "#{pane_current_path}")" = "$cl-worktrees/feat-x" ] || fail "worktree not reused from inside it"
 G "$tmp/cl" branch old
-nb3="$(new --dir "$tmp/cl" --branch old --agent "$tmp/bin/claude")" || fail "agents-new on an existing branch"
+nb3="$(new --dir "$tmp/cl" --branch old --agent "$tmp/bin/claude")" || fail "agents-new on an existing branch"; said "$nb3" ran:claude
 [ "$(G "$cl-worktrees/old" branch --show-current)" = old ] || fail "existing branch not checked out in its worktree"
 new --dir "$tmp/cl" --branch 'a..b' --agent "$tmp/bin/claude" 2>/dev/null && fail "agents-new took a bad branch name"
 # A branch only on origin is checked out, tracking it, not made anew off main.
 G "$tmp/up" checkout -q -b theirs && G "$tmp/up" commit -q --allow-empty -m theirs && G "$tmp/up" checkout -q -
 G "$tmp/cl" fetch -q origin
-nb4="$(new --dir "$tmp/cl" --branch theirs --agent "$tmp/bin/claude")" || fail "agents-new on origin's branch"
+nb4="$(new --dir "$tmp/cl" --branch theirs --agent "$tmp/bin/claude")" || fail "agents-new on origin's branch"; said "$nb4" ran:claude
 [ "$(G "$cl-worktrees/theirs" rev-parse HEAD)" = "$(G "$tmp/up" rev-parse theirs)" ] || fail "origin's branch made anew"
 [ "$(G "$cl-worktrees/theirs" rev-parse --abbrev-ref '@{u}')" = origin/theirs ] || fail "origin's branch not tracked"
 t kill-pane -t "$nb4"
