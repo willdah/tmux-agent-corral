@@ -7,6 +7,20 @@ All notable changes to this project are documented here. The format follows
 New entries are written by the release workflow from the conventional commit
 messages and PR titles merged since the previous release.
 
+## [0.27.0](https://github.com/willdah/tmux-agent-corral/compare/0.26.1...0.27.0) - 2026-12-20
+
+### Added
+
+- prefix + N jumps to who needs you, counted status, dock width, click the marks
+- @agents_notify_on picks the states that notify; a custom notifier gets the pane
+- Codex CLI and Gemini CLI as built-in harnesses
+- Y always allows, N denies, i hides idle agents
+
+### Fixed
+
+- marks follow approvals, answers in the pane, and dead agents
+- an unset @agents_notify_on keeps the default
+
 ## [0.26.1](https://github.com/willdah/tmux-agent-corral/compare/0.26.0...0.26.1) - 2026-12-20
 
 ### Fixed
