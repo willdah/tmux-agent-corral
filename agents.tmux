@@ -100,13 +100,17 @@ set -goq @agents_roots ""
 set -goq @agents_launch_claude  claude
 set -goq @agents_launch_copilot copilot
 set -goq @agents_launch_pi      pi
+set -goq @agents_launch_codex   codex
+set -goq @agents_launch_gemini  gemini
 set -goq @agents_launch_default ""
 
 # How to tell you that an agent needs you or finished, when no client is
 # looking at its pane: tmux (a message in each client looking elsewhere), os
 # (a desktop notification: osascript, or notify-send), off, or a command to
-# run with the message as its argument.
+# run with the message and the pane id as its arguments. @agents_notify_on
+# says which states tell you: input (needs you), done (finished); empty is none.
 set -goq @agents_notify tmux
+set -goq @agents_notify_on "input done"
 
 # Formats for your status line and tabs. Idle agents stay quiet. A click on
 # either status format opens the panel (its range is "agents").

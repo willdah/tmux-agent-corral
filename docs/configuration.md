@@ -44,11 +44,27 @@ With `set -g mouse on` and tmux 3.4 or newer, a click on the marks of `@agents_s
 - `tmux` (default): a message in every client looking elsewhere
 - `os`: a desktop notification, through `osascript` or `notify-send`
 - `off`
-- a command of your own, run with the message (`▲ Fix login needs you`) as its one argument
+- a command of your own, run with the message (`▲ Fix login needs you`) and the agent's pane id (`%12`) as its two arguments
+
+`@agents_notify_on` says which of the two tell you: `input` (needs you) and `done` (finished), the default `"input done"`. `input` alone keeps quiet when an agent finishes a turn; empty tells you of neither, as `off` does.
+
+```tmux
+set -g @agents_notify    ~/bin/agents-notify
+set -g @agents_notify_on input
+```
+
+The pane id lets your command act on the agent. `~/.config/tmux/agents/src/agents --jump PANE follow` (your plugin path) jumps there as `prefix + N` does: it switches tmux's most recently used client to the pane, takes a docked panel along, and dims a finished agent; it works from outside tmux. A macOS sketch with [terminal-notifier](https://github.com/julienXX/terminal-notifier), whose click runs that jump (a sketch: the plugin's tests don't run terminal-notifier). The click may not get your `PATH`, which `agents` needs to find `tmux`, so the script passes it along:
+
+```sh
+#!/bin/sh
+# ~/bin/agents-notify MESSAGE PANE
+exec terminal-notifier -title agents -message "$1" \
+  -execute "PATH='$PATH' '$HOME/.config/tmux/agents/src/agents' --jump '$2' follow"
+```
 
 ## Launch profiles
 
-What `c` offers to start is a list of profiles, one option each: `@agents_launch_<name>` holds a command, typed into the new window's shell as you'd type it. `claude`, `copilot` and `pi` are there by default; add your own, wrappers included:
+What `c` offers to start is a list of profiles, one option each: `@agents_launch_<name>` holds a command, typed into the new window's shell as you'd type it. `claude`, `copilot`, `pi`, `codex` and `gemini` are there by default; add your own, wrappers included:
 
 ```tmux
 set -g @agents_launch_yolo    "claude --dangerously-skip-permissions"
@@ -57,7 +73,7 @@ set -g @agents_launch_default hr   # listed first, and what agents-new takes wit
 set -g @agents_launch_pi      ""   # empty hides one
 ```
 
-A profile's harness is the first word of its command, before any flag, that names one (`headroom wrap claude` is Claude; so is `claude --model opus`, whose flags and arguments never count), which decides how its first prompt is passed (`-i` for Copilot, else `--`). A command of no known harness still starts, with `-- PROMPT` after it. The list shows only profiles whose first word is on PATH, the default first, then the rest of its harness's, then the other harnesses', then those of none. Without `@agents_launch_default`, `claude` leads.
+A profile's harness is the first word of its command, before any flag, that names one (`headroom wrap claude` is Claude; so is `claude --model opus`, whose flags and arguments never count), which decides how its first prompt is passed (`-i` for Copilot and Gemini, else `--`). A command of no known harness still starts, with `-- PROMPT` after it. The list shows only profiles whose first word is on PATH, the default first, then the rest of its harness's, then the other harnesses', then those of none. Without `@agents_launch_default`, `claude` leads.
 
 ## tmux hooks
 
