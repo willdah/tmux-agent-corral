@@ -54,13 +54,14 @@ It sends one Enter, so you get whatever option the agent's prompt has highlighte
 </details>
 
 <details>
-<summary><b>I already use <code>prefix + a</code> / <code>prefix + A</code>.</b></summary>
+<summary><b>I already use <code>prefix + a</code> / <code>prefix + A</code> / <code>prefix + N</code>.</b></summary>
 
 Pick others **before** the `source-file` line (the keys are bound as it's read); an empty one binds nothing:
 
 ```tmux
 set -g @agents_key      g
 set -g @agents_key_dock G
+set -g @agents_key_next ""   # no key for the jump to the agent that needs you
 source-file ~/.config/tmux/agents/agents.tmux
 ```
 

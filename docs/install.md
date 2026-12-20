@@ -28,6 +28,8 @@ setw -ag window-status-current-format "#{E:@agent_tab}"
 
 The `-a` appends to whatever you have. If the marks land in the wrong place, put `#{E:@agents_status}` and `#{E:@agent_tab}` where you want them in your own formats.
 
+`#{E:@agents_status}` shows one mark per agent, so 12 agents take 12 cells. For a fixed few cells, use `#{E:@agents_status_count}` in its place: a count per state in the same colours, states with none left out (`▲2 ●5 ✓1`). Both are plain tmux formats, so the status line runs nothing, and with the mouse on, a click on either opens the panel ([Configuration](configuration.md#status-line-click)).
+
 > [!TIP]
 > To manage those lines yourself, pass `--no-tmux-conf` (with curl: `| bash -s -- --no-tmux-conf`). A config that already sources `agents.tmux` is left alone either way.
 

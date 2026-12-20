@@ -29,6 +29,14 @@ A colour is `colourN` (0 to 255), `#rrggbb`, or one of the 16 names (`red`, `bri
 
 `prefix + a` opens the popup over the whole client. `set -g @agents_popup_width 90%` and `set -g @agents_popup_height 85%` give it another size: anything `display-popup -w`/`-h` takes, cells or a percentage. Like the [keys](faq.md), set these before the `source-file` line: they are read once, when the key is bound.
 
+## Docked panel
+
+`set -g @agents_dock_width 80` docks the panel 80 cells wide (default 64): a number of cells, not a percentage. Set it any time; the next dock takes it. The panel follows only into windows at least twice its width, so 160 columns at 80; once you drag it wider or narrower, it keeps the width you gave it.
+
+## Status line click
+
+With `set -g mouse on` and tmux 3.4 or newer, a click on the marks of `@agents_status` or `@agents_status_count` opens the panel popup, at the [popup's size](#panel). Both formats mark their text as a status range named `agents` (`#[range=user|agents]`), and `agents.tmux` binds `MouseDown1Status` to open the popup when `#{mouse_status_range}` is `agents`, and else do what tmux did before (select or switch to the window you clicked). It does this only when `MouseDown1Status` still has tmux's own binding: one of yours is left as it is; to add the click to it, test `#{==:#{mouse_status_range},agents}` the same way. On tmux 3.3 the marks show as before and a click on them does nothing new.
+
 ## Notifications
 
 `@agents_notify` says how you hear that an agent needs you or finished while no client is looking at its pane:

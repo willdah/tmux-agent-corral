@@ -415,6 +415,28 @@ t set -g @agents_group off
 status="$(t display -p -t "$a" '#{E:status-right}')"
 case "$status" in *'▲▲'*'●'*'✓'*) ;; *) fail "status-right: $status" ;; esac
 case "$status" in *colour214*colour110*colour108*) ;; *) fail "status colours: $status" ;; esac
+# The counted format: a count per state in the same colours, none for a
+# state with none. Both formats are one click range, agents.
+count="$(t display -p '#{E:@agents_status_count}')"
+[ "$(printf '%s' "$count" | sed 's/#\[[^]]*\]//g')" = '▲2 ●1 ✓1' ] || fail "status count: $count"
+case "$count" in '#[range=user|agents]'*colour214*colour110*colour108*'#[norange]') ;; *) fail "status count colours or range: $count" ;; esac
+case "$status" in *'#[range=user|agents]'*'#[norange]'*) ;; *) fail "status range: $status" ;; esac
+TMUX_PANE=$c "$here/src/agent-state" idle </dev/null
+[ "$(t display -p '#{E:@agents_status_count}' | sed 's/#\[[^]]*\]//g')" = '▲2 ●1' ] || fail "status count kept a zero: $(t display -p '#{E:@agents_status_count}')"
+TMUX_PANE=$c "$here/src/agent-state" done </dev/null
+# A click on those opens the popup (tmux 3.4+), and anywhere else does tmux's
+# own thing, again after a reload; a binding of your own is left alone.
+v="$(t display -p '#{version}')"; v="${v#next-}"
+if [ "$(printf '%s\n' 3.4 "${v%%[!0-9.]*}" | sort -V | head -1)" = 3.4 ]; then
+  t source-file "$here/agents.tmux"
+  k="$(t list-keys -T root MouseDown1Status)"
+  case "$k" in *'mouse_status_range},agents}'*display-popup*'"select-window -t ="'|*'mouse_status_range},agents}'*display-popup*'"switch-client -t ="') ;; *) fail "status click binding: $k" ;; esac
+  t bind -n MouseDown1Status display-message mine \; source-file "$here/agents.tmux"
+  [ "$(t list-keys -T root MouseDown1Status | sed 's/.*MouseDown1Status *//')" = 'display-message mine' ] || fail "agents.tmux replaced a MouseDown1Status of your own"
+  t bind -n MouseDown1Status "$(t show -gv @agents_click_was)" \; source-file "$here/agents.tmux"
+else
+  [ "$(t list-keys -T root MouseDown1Status | sed 's/.*MouseDown1Status *//')" = 'select-window -t =' ] || fail "bound the status click on tmux $v, which has no user ranges"
+fi
 t set -g @agent_c_input '#ff8000' \; set -g @agent_c_running brightblue
 status="$(t display -p -t "$a" '#{E:status-right}')"
 case "$status" in *'fg=#ff8000'*'fg=brightblue'*) ;; *) fail "status colours by hex and name: $status" ;; esac
@@ -645,6 +667,25 @@ t kill-pane -t "$z"
 # With nothing docked, the docked jump still lands.
 t switch-client -t "$w1"; "$here/src/agents" --jump "$c" stay
 landed "$c" "jump with no panel docked"
+# prefix + N: the longest wait on you, else the oldest finished agent, else
+# nobody, which moves nothing. The docked panel follows at its set width,
+# and the agent keeps focus.
+t set -p -t "$b" @agent_since 100 \; set -p -t "$d" @agent_since 200 \; switch-client -t "$w2"
+"$here/src/agents" --next
+[ "$(t display -p '#{pane_id}')" = "$b" ] || fail "--next did not go to the longest wait: $(t display -p '#{pane_id}')"
+TMUX_PANE=$b "$here/src/agent-state" running </dev/null; TMUX_PANE=$d "$here/src/agent-state" running </dev/null
+TMUX_PANE=$c "$here/src/agent-state" done </dev/null
+t set -g @agents_dock_width 70; "$here/src/agents-dock" toggle "$w1"; p="$(t show -gv @agents_dock)"
+[ "$(t display -p -t "$p" '#{pane_width}')" = 70 ] || fail "dock ignored @agents_dock_width: $(t display -p -t "$p" '#{pane_width}')"
+"$here/src/agents" --next
+landed "$c" "--next to a finished agent"
+[ "$(t display -p -t "$p" '#{window_id}')" = "$w2" ] || fail "the panel did not follow --next"
+[ "$(t display -p '#{pane_id}')" = "$c" ] || fail "--next left the focus off the agent"
+[ "$(t display -p -t "$c" '#{@agent_state}')" = idle ] || fail "--next did not mark a finished agent seen"
+"$here/src/agents-dock" toggle "$w2"; t set -gu @agents_dock_width
+t switch-client -t "$w1" \; select-pane -t "$a"; "$here/src/agents" --next
+[ "$(t display -p '#{pane_id}')" = "$a" ] || fail "--next moved with nobody needing you: $(t display -p "#{pane_id}") $("$here/src/agents" --rows)"
+TMUX_PANE=$b "$here/src/agent-state" input </dev/null; TMUX_PANE=$d "$here/src/agent-state" input </dev/null
 kill "$cc" 2>/dev/null || true
 TMUX_PANE=$c "$here/src/agent-state" clear </dev/null
 t source-file "$here/agents.tmux"
@@ -919,16 +960,18 @@ for p in $a $b $d; do TMUX_PANE=$p "$here/src/agent-state" clear </dev/null; don
 [ "$("$here/src/agents" --list | wc -l | tr -d ' ')" = 1 ] || fail "empty state is not one row"
 NO_COLOR=1 "$here/src/agents" --list | grep -q $'\033' && fail "NO_COLOR left colour codes in the empty state"
 
-# The prefix keys: @agents_key and @agents_key_dock, set before agents.tmux
+# The prefix keys: @agents_key, @agents_key_dock and @agents_key_next, set before agents.tmux
 # is sourced; empty binds nothing. Each on a fresh server, as a tmux.conf
 # would be.
 keys() { tmux -L "$sock-k" -f /dev/null new -d \; set -g @x 1 "$@" \; source-file "$here/agents.tmux" \; list-keys -T prefix; tmux -L "$sock-k" kill-server; }
 kb="$(keys)"
 grep -qE -- '-T prefix a +display-popup .*/src/agents$' <<<"$kb" || fail "a does not open the panel: $kb"
 grep -qE -- "-T prefix A +run-shell .*/src/agents-dock toggle '?#\{window_id\}" <<<"$kb" || fail "A does not dock the panel: $kb"
-kb="$(keys \; set -g @agents_key M-a \; set -g @agents_key_dock '')"
+grep -qE -- '-T prefix N +run-shell "?[^ ]*/src/agents --next"?$' <<<"$kb" || fail "N does not jump to the agent that needs you: $kb"
+kb="$(keys \; set -g @agents_key M-a \; set -g @agents_key_dock '' \; set -g @agents_key_next '')"
 grep -qE -- '-T prefix M-a +display-popup .*/src/agents$' <<<"$kb" || fail "@agents_key not bound: $kb"
 grep -q 'agents-dock' <<<"$kb" && fail "empty @agents_key_dock still bound: $kb"
+grep -q 'agents --next' <<<"$kb" && fail "empty @agents_key_next still bound: $kb"
 grep -qE -- '-T prefix a +display-popup' <<<"$kb" && fail "a still bound with @agents_key set: $kb"
 kb="$(keys \; set -g @agents_key 0)"   # a format's false, but a key
 grep -qE -- '-T prefix 0 +display-popup .*/src/agents$' <<<"$kb" || fail "@agents_key 0 not bound: $kb"
@@ -988,7 +1031,11 @@ t set -gu @agents_panel_key_group \; set -g @agents_launch_zz /no/such/agent
 doc; case "$out" in *"warn @agents_launch_zz runs /no/such/agent, which isn't on PATH"*) ;; *) fail "doctor on a profile off PATH: $out" ;; esac
 t set -gu @agents_launch_zz \; set -g @agents_key M-z
 doc; case "$out" in *"warn @agents_key is M-z, but prefix M-z doesn't open the panel"*) ;; *) fail "doctor on a late @agents_key: $out" ;; esac
-t set -g @agents_key a
+t set -g @agents_key a \; set -g @agents_key_next M-n
+doc; case "$out" in *"warn @agents_key_next is M-n, but prefix M-n doesn't jump to the agent that needs you"*) ;; *) fail "doctor on a late @agents_key_next: $out" ;; esac
+t set -g @agents_key_next N \; set -g @agents_dock_width 30%
+doc; case "$out" in *"warn @agents_dock_width isn't a number of cells"*) ;; *) fail "doctor on a dock width: $out" ;; esac
+t set -gu @agents_dock_width
 # A hook link that resolves, but not to this install's hook (a copy left from
 # before the move to harnesses/).
 ln -sfn "$here/README.md" "$h/.copilot/hooks/agent-state.json"

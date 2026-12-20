@@ -11,13 +11,15 @@
 # here is set only if it isn't yet (set -goq). An empty value turns a thing
 # off.
 
-# The prefix keys for the panel and the docked panel. Unlike the rest, set
-# these before the source-file line: they are bound here, once. Empty binds
-# none.
+# The prefix keys for the panel, the docked panel, and a jump straight to the
+# agent that needs you (the longest wait on you, else the oldest finished).
+# Unlike the rest, set these before the source-file line: they are bound
+# here, once. Empty binds none.
 # shortcut: ; and ~ can't be bound this way (a separator, a home dir); quote
 # them by hand here if anyone wants one. The doctor names a key left unbound.
 set -goq @agents_key      a
 set -goq @agents_key_dock A
+set -goq @agents_key_next N
 # The popup's size, as display-popup's -w and -h take it. Also read once, here.
 set -goq @agents_popup_width  100%
 set -goq @agents_popup_height 100%
@@ -27,6 +29,12 @@ if -F '#{!=:#{@agents_key},}' {
 if -F '#{!=:#{@agents_key_dock},}' {
   run -C 'bind -N "Agents panel, docked (toggle)" #{q:@agents_key_dock} run-shell "~/.config/tmux/agents/src/agents-dock toggle ##{window_id}"'
 }
+if -F '#{!=:#{@agents_key_next},}' {
+  run -C 'bind -N "Agents: jump to the one that needs you" #{q:@agents_key_next} run-shell "~/.config/tmux/agents/src/agents --next"'
+}
+# A click on the status marks opens the panel too (tmux 3.4+), unless
+# MouseDown1Status is bound to something of your own.
+run '"#{d:current_file}/src/agents" --click'
 
 # The docked panel follows you to every window and session. Each window gets
 # its own layout back when the panel leaves. Nothing runs while undocked.
@@ -63,6 +71,10 @@ if -F '#{m/r:^[0-9]+$,#{@agent_c_text}}'    { set -gF @agent_c_text    'colour#{
 if -F '#{m/r:^[0-9]+$,#{@agent_c_dim}}'     { set -gF @agent_c_dim     'colour#{@agent_c_dim}' }
 if -F '#{m/r:^[0-9]+$,#{@agent_c_border}}'  { set -gF @agent_c_border  'colour#{@agent_c_border}' }
 
+# The docked panel's width in cells. It follows only into windows at least
+# twice as wide as it is.
+set -goq @agents_dock_width 64
+
 # The panel groups its rows under each tmux session's name when this is on;
 # g in the panel toggles it.
 set -goq @agents_group off
@@ -96,12 +108,20 @@ set -goq @agents_launch_default ""
 # run with the message as its argument.
 set -goq @agents_notify tmux
 
-# Formats for your status line and tabs. Idle agents stay quiet.
-#   @agents_status  every agent in every session, waiting first: ▲▲●✓
-#   @agent_tab      the marks of one window's panes, with a leading space
+# Formats for your status line and tabs. Idle agents stay quiet. A click on
+# either status format opens the panel (its range is "agents").
+#   @agents_status        every agent in every session, waiting first: ▲▲●✓
+#   @agents_status_count  the same, counted, zero states left out: ▲2 ●1 ✓1
+#   @agent_tab            the marks of one window's panes, with a leading space
 set -g @agent_pip     "#{?#{==:#{@agent_state},input},#[fg=#{@agent_c_input}]▲,#{?#{==:#{@agent_state},running},#[fg=#{@agent_c_running}]●,#{?#{==:#{@agent_state},done},#[fg=#{@agent_c_done}]✓,}}}"
 set -g @agent_tab     "#{?#{P:#{E:@agent_pip}}, #{P:#{E:@agent_pip}}#[default],}"
 set -g @agents_in     "#{S:#{W:#{P:#{?#{==:#{@agent_state},input},▲,}}}}"
 set -g @agents_run    "#{S:#{W:#{P:#{?#{==:#{@agent_state},running},●,}}}}"
 set -g @agents_done   "#{S:#{W:#{P:#{?#{==:#{@agent_state},done},✓,}}}}"
-set -g @agents_status "#[fg=#{@agent_c_input},bold]#{E:@agents_in}#[nobold fg=#{@agent_c_running}]#{E:@agents_run}#[fg=#{@agent_c_done}]#{E:@agents_done}#[default]"
+set -g @agents_status "#[range=user|agents]#[fg=#{@agent_c_input},bold]#{E:@agents_in}#[nobold fg=#{@agent_c_running}]#{E:@agents_run}#[fg=#{@agent_c_done}]#{E:@agents_done}#[default]#[norange]"
+# The counts: #{n:} counts bytes, so these loops print an ASCII x per agent.
+set -g @agents_n_in   "#{n:#{S:#{W:#{P:#{?#{==:#{@agent_state},input},x,}}}}}"
+set -g @agents_n_run  "#{n:#{S:#{W:#{P:#{?#{==:#{@agent_state},running},x,}}}}}"
+set -g @agents_n_done "#{n:#{S:#{W:#{P:#{?#{==:#{@agent_state},done},x,}}}}}"
+# Each count brings the space before it; s/// drops the first one.
+set -g @agents_status_count "#[range=user|agents]#{s/^ //:#{?#{!=:#{E:@agents_n_in},0}, #[fg=#{@agent_c_input}]#[bold]▲#{E:@agents_n_in}#[nobold],}#{?#{!=:#{E:@agents_n_run},0}, #[fg=#{@agent_c_running}]●#{E:@agents_n_run},}#{?#{!=:#{E:@agents_n_done},0}, #[fg=#{@agent_c_done}]✓#{E:@agents_n_done},}}#[default]#[norange]"

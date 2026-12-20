@@ -58,8 +58,10 @@ Check the setup with `~/.config/tmux/agents/src/doctor`. Remove everything with 
 |-----|--------|
 | `prefix + a` | agents panel as a full-screen popup ([size](docs/configuration.md#panel)); `↵` jumps to the agent and closes |
 | `prefix + A` | toggle the docked panel: a full-height pane on the left that follows you to every window and session and keeps focus; `↵` shows the agent, the cursor stays in the panel |
+| `prefix + N` | jump straight to the agent that needs you: the one waiting longest on you (`▲`), else the finished one (`✓`) waiting longest to be seen; with neither, a message says nobody needs you |
+| click the status marks | the popup panel, with the mouse on and tmux 3.4+; a click anywhere else on the status line does what it always did |
 
-`@agents_key` and `@agents_key_dock` change these two; see the [FAQ](docs/faq.md).
+`@agents_key`, `@agents_key_dock` and `@agents_key_next` change these keys; see the [FAQ](docs/faq.md).
 
 Inside the panel:
 
@@ -87,7 +89,7 @@ To move one of the letter keys, name its action: `set -g @agents_panel_key_inter
 
 The panel refreshes the moment an agent changes state, and every 10 seconds to keep the ages current. Visiting a finished agent's pane turns its `✓` into a quiet idle `zᶻ`. A `▲` stays until the agent gets its answer.
 
-The docked panel moves into whichever window you switch to. Each window's layout is saved when the panel arrives and restored when it leaves, so your layouts never drift. It stays put in a zoomed window, or one narrower than 128 columns, and catches up on the next switch.
+The docked panel moves into whichever window you switch to. Each window's layout is saved when the panel arrives and restored when it leaves, so your layouts never drift. It stays put in a zoomed window, or one narrower than twice its width (128 columns for the default 64, which `@agents_dock_width` changes), and catches up on the next switch.
 
 ## Docs
 
@@ -95,7 +97,7 @@ The docked panel moves into whichever window you switch to. Each window's layout
 |---|---|
 | [Install details](docs/install.md) | What the installer changes, the tmux.conf block, `doctor`, uninstall |
 | [Start a new agent](docs/new-agents.md) | The five steps `c` asks, and where worktrees go |
-| [Configuration](docs/configuration.md) | Colours, folders for `c`, grouping, notifications, launch profiles, tmux hooks |
+| [Configuration](docs/configuration.md) | Colours, folders for `c`, grouping, the dock's width, the status click, notifications, launch profiles, tmux hooks |
 | [Scripting and other agents](docs/scripting.md) | The `agent-state` protocol, `wait`, `prompt`, `agents-new`, `agents --rows` |
 | [Known limits](docs/known-limits.md) | What the hooks can't see |
 | [FAQ](docs/faq.md) | Missing agents, stuck marks, SSH, rebinding the keys |

@@ -17,7 +17,9 @@
 # with the panel in it swaps the panel with its neighbour.
 set -euo pipefail
 
-WIDTH=64
+# @agents_dock_width, in cells; anything else gets the default.
+WIDTH="$(tmux show -gv @agents_dock_width 2>/dev/null || true)"
+case "$WIDTH" in ''|*[!0-9]*|0*) WIDTH=64 ;; esac
 here="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 dock() {   # the docked pane's id, if it is still alive

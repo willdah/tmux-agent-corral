@@ -81,6 +81,10 @@ bound() {
 }
 bound @agents_key 'src/agents$' 'open the panel'
 bound @agents_key_dock 'agents-dock toggle' 'dock the panel'
+bound @agents_key_next 'agents --next' 'jump to the agent that needs you'
+case "$(tmux show -gv @agents_dock_width 2>/dev/null)" in
+  *[!0-9]*|0*) warn "@agents_dock_width isn't a number of cells, so the docked panel is 64 wide" ;;
+esac
 # Colours: tmux styles take no bare index, and the panel places only these.
 for o in input running done text dim border bg; do
   v="$(tmux show -gv "@agent_c_$o" 2>/dev/null)" || continue
@@ -108,8 +112,9 @@ launch_names | while read -r n; do
   [ "$c" = "$n" ] && [ -f "$HARNESSES/$n/adapter.sh" ] && continue
   runnable "$c" || warn "@agents_launch_$n runs ${c%% *}, which isn't on PATH, so c doesn't offer it"
 done
+# @agents_status_count matches this too.
 tmux show -gv status-right 2>/dev/null | grep -qF '@agents_status' ||
-  warn 'status-right has no #{E:@agents_status}, so the status line shows no marks'
+  warn 'status-right has no #{E:@agents_status} or #{E:@agents_status_count}, so the status line shows no marks'
 tmux show -gv window-status-format 2>/dev/null | grep -qF '@agent_tab' ||
   tmux show -gv window-status-current-format 2>/dev/null | grep -qF '@agent_tab' ||
   warn 'the window formats have no #{E:@agent_tab}, so the tabs show no marks'

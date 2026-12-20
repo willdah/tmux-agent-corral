@@ -20,6 +20,8 @@
 #                     note. Grouped, a heading record leads each session: rank
 #                     H, its counts by rank in the state field, -<session> as id.
 #   agents --diff PANE  the preview's diff view: PANE's repo against HEAD
+#   agents --next     jump to the agent that needs you (prefix + N), else say nobody does
+#   agents --click    bind a click on the status marks to the popup (agents.tmux runs it)
 #
 # A row shows its repo's changes against HEAD (+added-removed lines) after the
 # project, and the agent's note (agent-state note) on a dim line under it.
@@ -517,17 +519,49 @@ is_pane() { case "${1:-}" in %*) return 0 ;; esac; return 1; }
 # With "stay" (the docked panel), the panel moves to the agent's window in the
 # same tmux call as the switch, so the switch hooks find it already there and
 # tmux draws only the end result. It then takes focus back: the agent is that
-# window's last pane. Where the panel can't follow (a zoomed or narrow window)
-# the agent keeps focus. Either way the focus hook may not fire on the agent,
-# so mark a finished one seen here, once the switch is drawn.
+# window's last pane. "follow" (--next) moves the panel the same way but
+# leaves the agent focused. Where the panel can't follow (a zoomed or narrow
+# window) the agent keeps focus. Either way the focus hook may not fire on
+# the agent, so mark a finished one seen here, once the switch is drawn.
 jump() {
   is_pane "${1:-}" || return 0
   local go=(switch-client -t "$1" \; select-window -t "$1" \; select-pane -t "$1") dock
-  [ "${2:-}" = stay ] || { tmux "${go[@]}"; return 0; }
-  dock="$(tmux show -gv @agents_dock 2>/dev/null)" && go+=(\; select-pane -t "$dock")
+  [ -n "${2:-}" ] || { tmux "${go[@]}"; return 0; }
+  if [ "$2" = stay ] && dock="$(tmux show -gv @agents_dock 2>/dev/null)"; then go+=(\; select-pane -t "$dock"); fi
   "${self%/*}/agents-dock" follow "$(tmux display -p -t "$1" '#{window_id}')" "${go[@]}" ||
     { [ $? = 2 ] && tmux display-message "agents: the panel could not follow"; }
   "${self%/*}/agent-state" seen "$1"
+}
+
+# next: jump to the agent that needs you: the longest wait on you, else the
+# finished one that has waited longest to be seen. The first row says which,
+# grouped or not; sweep first, so a dead agent's mark doesn't win.
+next() {
+  local id
+  "${self%/*}/agent-state" sweep
+  id="$(nostat=1 rows | awk -F"$US" '$1 != "H" && !n++ && $1 <= 1 { print $3 }')"
+  [ -n "$id" ] || { tmux display-message "agents: nobody needs you"; return 0; }
+  jump "$id" follow
+}
+
+# click: bind a click on the status marks (their range, agents) to the popup;
+# anywhere else on the status line MouseDown1Status does what it did. Only
+# tmux's own binding is wrapped, never one of yours; the first one found is
+# kept in @agents_click_was for a reload, which finds ours. User ranges came
+# in tmux 3.4.
+click() {
+  local v cur
+  v="$(tmux display -p '#{version}')"; v="${v#next-}"
+  atleast "${v%%[!0-9.]*}" 3.4 || return 0
+  cur="$(tmux list-keys -T root MouseDown1Status 2>/dev/null)" || return 0
+  cur="${cur#*MouseDown1Status}"; cur="${cur#"${cur%%[! ]*}"}"
+  case "$cur" in
+    *'mouse_status_range},agents}'*) cur="$(tmux show -gv @agents_click_was 2>/dev/null)" || return 0 ;;
+    'select-window -t ='|'switch-client -t =') tmux set -g @agents_click_was "$cur" ;;
+    *) return 0 ;;
+  esac
+  tmux bind -N "Agents panel, from the status marks" -n MouseDown1Status if -F '#{==:#{mouse_status_range},agents}' \
+    "display-popup -B -E -w '$(tmux show -gv @agents_popup_width)' -h '$(tmux show -gv @agents_popup_height)' ~/.config/tmux/agents/src/agents" "$cur"
 }
 
 # Only an agent that is actually waiting gets keystrokes; anywhere else an
@@ -974,6 +1008,8 @@ case "${1:-}" in
   --label)     label ;;
   --ping)      ping ;;
   --jump)      jump "${2:-}" "${3:-}" ;;
+  --next)      next ;;
+  --click)     click ;;
   --approve|--always|--deny)   answer "${2:-}" "${1#--}" ;;
   --interrupt) interrupt "${2:-}" ;;
   --message)   shift; message "$@" ;;
