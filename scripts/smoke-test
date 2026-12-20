@@ -140,6 +140,10 @@ TMUX_PANE=$c "$here/src/agent-state" input <<<"$ask"
 [ "$(t display -p -t "$c" '#{@agent_note}|#{@agent_note_auto}')" = 'Claude needs your permission to use Bash|1' ] || fail "hook note: $(t display -p -t "$c" '#{@agent_note}|#{@agent_note_auto}')"
 TMUX_PANE=$c "$here/src/agent-state" running </dev/null
 [ -z "$(t display -p -t "$c" '#{@agent_note}#{@agent_note_auto}')" ] || fail "hook note outlived the wait"
+TMUX_PANE=$c "$here/src/agent-state" running </dev/null
+# Codex's PermissionRequest gives its reason as tool_input.description.
+TMUX_PANE=$c "$here/src/agent-state" input codex <<<'{"tool_input":{"command":"make","description":"run make?"}}'
+[ "$(t display -p -t "$c" '#{@agent_note}')" = 'run make?' ] || fail "codex hook note: $(t display -p -t "$c" '#{@agent_note}')"
 TMUX_PANE=$c "$here/src/agent-state" input <<<"$ask"; TMUX_PANE=$c "$here/src/agent-state" clear </dev/null
 [ -z "$(t display -p -t "$c" '#{@agent_note}#{@agent_note_auto}')" ] || fail "clear kept the note"
 TMUX_PANE=$c "$here/src/agent-state" done </dev/null
@@ -387,6 +391,14 @@ done
 TMUX_PANE=$c "$here/src/agent-state" running copilot </dev/null
 t select-pane -t "$c" -T 'GitHub Copilot'
 "$here/src/agents" --list | grep "^$c" | grep -q $'1;38;2;133;52;243mc.*mwork' || fail "copilot row"
+TMUX_PANE=$c "$here/src/agent-state" done codex </dev/null
+"$here/src/agents" --list | grep "^$c" | grep -q $'1;38;2;16;163;127m⬡' || fail "codex row"
+TMUX_PANE=$c "$here/src/agent-state" running gemini </dev/null
+"$here/src/agents" --list | grep "^$c" | grep -q $'1;38;2;66;133;244m✦' || fail "gemini row"
+# How each new harness takes a first prompt, stops, and answers a dialog.
+for ad in 'codex|--|Escape|a|n' 'gemini|-i|Escape||Escape'; do
+  [ "$(. "$here/src/common.sh"; adapter "${ad%%|*}" && echo "${ad%%|*}|$PROMPT|$INTERRUPT|$APPROVE_ALWAYS|$DENY")" = "$ad" ] || fail "adapter ${ad%%|*}"
+done
 TMUX_PANE=$c "$here/src/agent-state" done pi </dev/null
 t select-pane -t "$c" -T "π - $(basename "$(t display -p -t "$c" '#{pane_current_path}')")"
 "$here/src/agents" --list | grep "^$c" | grep -q $'1;38;2;91;155;200mπ.*mwork' || fail "pi row"
@@ -886,7 +898,7 @@ said "$nr" 'ran:claude[--flag][--][go]'
 # default leads, then its harness's others, then the other harnesses', then
 # those of none.
 printf '#!/bin/sh\nprintf "ran:aider"; printf "[%%s]" "$@"; echo\nexec sleep 600\n' >"$tmp/bin/aider"; chmod +x "$tmp/bin/aider"
-t set -g @agents_launch_claude '' \; set -g @agents_launch_pi '' \
+t set -g @agents_launch_claude '' \; set -g @agents_launch_pi '' \; set -g @agents_launch_codex '' \; set -g @agents_launch_gemini '' \
   \; set -g @agents_launch_copilot "$tmp/bin/copilot" \
   \; set -g @agents_launch_yolo "$tmp/bin/claude --yolo" \
   \; set -g @agents_launch_hr "env HR=1 $tmp/bin/copilot" \
@@ -904,7 +916,7 @@ nr4="$(new --dir "$proj" --prompt go)"; said "$nr4" 'ran:copilot[-i][go]'   # th
 new --dir "$proj" --agent gone 2>/dev/null && fail "agents-new took a profile not on PATH"
 cp "$tmp/bin/aider" "$tmp/bin/pi"   # on PATH, so only hiding can refuse it
 PATH="$tmp/bin:$PATH" new --dir "$proj" --agent pi 2>/dev/null && fail "agents-new started a hidden profile"
-for o in claude pi copilot yolo hr zz gone default; do t set -gu "@agents_launch_$o"; done
+for o in claude pi copilot codex gemini yolo hr zz gone default; do t set -gu "@agents_launch_$o"; done
 t source-file "$here/agents.tmux"
 for q in $nr $nr2 $nr3 $nr4; do t kill-pane -t "$q"; done
 new --dir "$proj" --branch x --agent "$tmp/bin/claude" 2>/dev/null && fail "agents-new made a branch outside a repo"
@@ -997,14 +1009,27 @@ grep -qE -- '-T prefix a +display-popup .*-h "?85%"? -w "?100%"? ' <<<"$kb" || f
 
 # install.sh, in a throwaway home with no tmux server to reload: the tmux.conf
 # block goes in once, and --remove takes out only that.
-# Claude, Copilot and Pi look installed, and Claude already has a hook of the
-# user's own that must survive both.
-h="$tmp/home"; mkdir -p "$h/.claude" "$h/.copilot" "$h/.pi"; printf 'set -g mouse on\n' >"$h/.tmux.conf"
+# Every harness looks installed, and Claude, Codex and Gemini already have a
+# hook of the user's own that must survive both.
+h="$tmp/home"; mkdir -p "$h/.claude" "$h/.copilot" "$h/.pi" "$h/.codex" "$h/.gemini"; printf 'set -g mouse on\n' >"$h/.tmux.conf"
 mine='{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo mine"}]}]}}'
-printf '%s\n' "$mine" >"$h/.claude/settings.json"
-inst() { out="$(env -u TMUX HOME="$h" TMUX_TMPDIR="$tmp" "$here/install.sh" "$@" 2>&1)" || fail "install.sh $*: $out"; }
-ours() { jq '[.hooks[][].hooks[] | select(.command | test("agent-state"))] | length' "$h/.claude/settings.json"; }
+gmine='{"security":{"auth":1},"hooks":{"AfterAgent":[{"hooks":[{"type":"command","command":"echo mine"}]}]}}'
+printf '%s\n' "$mine" >"$h/.claude/settings.json"; printf '%s\n' "$mine" >"$h/.codex/hooks.json"
+printf '%s\n' "$gmine" >"$h/.gemini/settings.json"; printf 'notify = ["mine"]\n' >"$h/.codex/config.toml"
+inst() { out="$(env -u TMUX -u CODEX_HOME HOME="$h" TMUX_TMPDIR="$tmp" "$here/install.sh" "$@" 2>&1)" || fail "install.sh $*: $out"; }
+ours() { jq '[.hooks[][].hooks[] | select(.command | test("agent-state"))] | length' "${1:-$h/.claude/settings.json}"; }
 inst; inst
+[ "$(ours "$h/.codex/hooks.json")" = 7 ] || fail "codex hooks: want 7 of ours after two installs, got $(ours "$h/.codex/hooks.json")"
+[ "$(ours "$h/.gemini/settings.json")" = 9 ] || fail "gemini hooks: want 9 of ours after two installs, got $(ours "$h/.gemini/settings.json")"
+jq -e '.hooks.Interrupt[0].hooks[0] | .timeout == 3 and (.command | endswith("agent-state\" idle codex"))' "$h/.codex/hooks.json" >/dev/null || fail "codex Interrupt hook: $(jq -c .hooks.Interrupt "$h/.codex/hooks.json")"
+jq -e '.hooks.Notification[0] | .matcher == "ToolPermission" and .hooks[0].timeout == 5000 and (.hooks[0].command | endswith(" input gemini"))' "$h/.gemini/settings.json" >/dev/null || fail "gemini Notification hook: $(jq -c .hooks.Notification "$h/.gemini/settings.json")"
+jq -e '.hooks.AfterAgent[] | select(.hooks[0].command == "echo mine")' "$h/.gemini/settings.json" >/dev/null || fail "install dropped the user's gemini hook"
+[ "$(cat "$h/.codex/config.toml")" = 'notify = ["mine"]' ] || fail "install touched codex's config.toml"
+# Codex runs a hook only once trusted, keyed by file, event, group, handler.
+for e in session_start user_prompt_submit post_tool_use permission_request interrupt session_end stop; do
+  g=0; [ $e = stop ] && g=1
+  printf '[hooks.state."%s:%s:%s:0"]\ntrusted_hash = "sha256:x"\n' "$h/.codex/hooks.json" $e $g >>"$h/.codex/config.toml"
+done
 [ "$(grep -c 'tmux-agent-corral >>>' "$h/.tmux.conf")" = 1 ] || fail "install.sh block not added exactly once"
 [ -L "$h/.config/tmux/agents" ] || fail "install.sh did not link the clone"
 [ "$(ours)" = 6 ] || fail "claude hooks: want 6 of ours after two installs, got $(ours)"
@@ -1013,7 +1038,7 @@ jq -e '.hooks.Stop[] | select(.hooks[0].command == "echo mine")' "$h/.claude/set
 [ "$(readlink "$h/.pi/agent/extensions/agent-state.ts")" = "$h/.config/tmux/agents/harnesses/pi/extension.ts" ] || fail "install.sh did not link the pi extension"
 jq empty "$here/harnesses/copilot/hooks.json" || fail "harnesses/copilot/hooks.json is not valid JSON"
 # doctor, on that install and this server: all good; then each break is named.
-doc() { out="$(NO_COLOR=1 HOME="$h" "$here/src/doctor" 2>&1)"; }
+doc() { out="$(NO_COLOR=1 HOME="$h" CODEX_HOME='' "$here/src/doctor" 2>&1)"; }
 doc || fail "doctor failed on a good install: $out"
 case "$out" in *fail*|*warn*) fail "doctor complained about a good install: $out" ;; esac
 ag="$(t new-window -d -P -F '#{pane_id}' -t side: "bash -c 'exec -a claude sleep 600'")"
@@ -1061,11 +1086,18 @@ case "$out" in *'fail copilot: no '*) ;; *) fail "doctor on copilot: $out" ;; es
 jq '.hooks.Stop |= map(select(any(.hooks[]; .command | test("agent-state")) | not))' "$h/.claude/settings.json" >"$tmp/s.json" && mv "$tmp/s.json" "$h/.claude/settings.json"
 doc && fail "doctor passed a missing claude hook"
 case "$out" in *'fail claude: no hook for Stop'*) ;; *) fail "doctor on claude's hooks: $out" ;; esac
+grep -v 'interrupt:0:0' "$h/.codex/config.toml" >"$tmp/c.toml" && mv "$tmp/c.toml" "$h/.codex/config.toml"
+doc || :; case "$out" in *"warn codex: Codex hasn't trusted the hooks for Interrupt yet"*) ;; *) fail "doctor on codex's trust: $out" ;; esac
+jq '.hooksConfig.enabled = false' "$h/.gemini/settings.json" >"$tmp/s.json" && mv "$tmp/s.json" "$h/.gemini/settings.json"
+doc && fail "doctor passed gemini hooks turned off"; case "$out" in *"fail gemini: hooksConfig.enabled is off"*) ;; *) fail "doctor on gemini's switch: $out" ;; esac
+jq 'del(.hooksConfig)' "$h/.gemini/settings.json" >"$tmp/s.json" && mv "$tmp/s.json" "$h/.gemini/settings.json"
 inst
 inst --remove
 [ "$(cat "$h/.tmux.conf")" = 'set -g mouse on' ] || fail "install.sh --remove left: $(cat "$h/.tmux.conf")"
 [ -e "$h/.config/tmux/agents" ] && fail "install.sh --remove left the link"
 [ "$(jq -cS . "$h/.claude/settings.json")" = "$(jq -cS . <<<"$mine")" ] || fail "claude --remove left: $(jq -c . "$h/.claude/settings.json")"
+[ "$(jq -cS . "$h/.codex/hooks.json")" = "$(jq -cS . <<<"$mine")" ] || fail "codex --remove left: $(jq -c . "$h/.codex/hooks.json")"
+[ "$(jq -cS . "$h/.gemini/settings.json")" = "$(jq -cS . <<<"$gmine")" ] || fail "gemini --remove left: $(jq -c . "$h/.gemini/settings.json")"
 [ -e "$h/.copilot/hooks/agent-state.json" ] && fail "install.sh --remove left the copilot hooks"
 [ -e "$h/.pi/agent/extensions/agent-state.ts" ] && fail "install.sh --remove left the pi extension"
 inst --no-tmux-conf
@@ -1074,7 +1106,7 @@ grep -q corral "$h/.tmux.conf" && fail "--no-tmux-conf edited tmux.conf"
 # ~/.config/tmux may be a link into a dotfiles repo.
 h="$tmp/home2"; mkdir -p "$h/.config" "$tmp/dotfiles/tmux/agents"; ln -s "$tmp/dotfiles/tmux" "$h/.config/tmux"
 (cd "$here" && git ls-files -z | xargs -0 tar cf -) | tar xf - -C "$tmp/dotfiles/tmux/agents"
-out="$(env -u TMUX HOME="$h" TMUX_TMPDIR="$tmp" "$h/.config/tmux/agents/install.sh" --no-tmux-conf 2>&1)" ||
+out="$(env -u TMUX -u CODEX_HOME HOME="$h" TMUX_TMPDIR="$tmp" "$h/.config/tmux/agents/install.sh" --no-tmux-conf 2>&1)" ||
   fail "install.sh from a clone under a linked ~/.config/tmux: $out"
 
 # The release's changelog entry: a merge body is the PR title, footers count,

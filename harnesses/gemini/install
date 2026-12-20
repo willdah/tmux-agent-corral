@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# harnesses/gemini/install [--remove|--check] [settings.json]
+#
+# Merges Gemini CLI's lifecycle hooks into ~/.gemini/settings.json; see
+# src/hooks-json for how, and for --remove and --check. Gemini matches a
+# lifecycle event's matcher as one exact string, so SessionEnd gets one per
+# reason, all but clear: /clear's SessionStart marks the pane idle, and a
+# SessionEnd, which Gemini doesn't wait for, could land after it.
+set -euo pipefail
+
+# The hooks we install: event, matcher (- for every one), state. Timeouts are
+# in milliseconds.
+EVENTS='SessionStart -                 idle
+BeforeAgent  -                 running
+AfterTool    -                 running
+Notification ToolPermission    input
+AfterAgent   -                 done
+SessionEnd   exit              clear
+SessionEnd   logout            clear
+SessionEnd   prompt_input_exit clear
+SessionEnd   other             clear'
+
+exec "$(cd -P "$(dirname "${BASH_SOURCE[0]}")/../../src" && pwd)/hooks-json" \
+  gemini "$HOME/.gemini/settings.json" 5000 "$EVENTS" "$@"

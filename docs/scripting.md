@@ -7,10 +7,10 @@
 The protocol is one script. `agent-state <input|running|done|idle|clear> [harness]` tags the pane it runs in (`$TMUX_PANE`) with `@agent_state`, `@agent_since` and `@agent`. The state lives in pane options, so it disappears with the pane. Call it from any harness's hooks or a wrapper:
 
 ```sh
-~/.config/tmux/agents/src/agent-state running codex
+~/.config/tmux/agents/src/agent-state running aider
 ```
 
-The built-in ones live in `harnesses/<name>/`: an `adapter.sh` that says how to pass a first prompt, which key interrupts it, which keys answer a permission dialog always-allow and deny (`APPROVE_ALWAYS`, `DENY`; empty when it has none) and how the panel marks it (`ICON`, one single-width character, on `COLOR`, a `#rrggbb` brand colour; without them the panel shows the name's first letter, dimmed), next to the hook it installs (`copilot/hooks.json`, `pi/extension.ts`, and `claude/install`, which merges Claude's into `settings.json`). A new folder there is a new built-in harness.
+The built-in ones live in `harnesses/<name>/`: an `adapter.sh` that says how to pass a first prompt, which key interrupts it, which keys answer a permission dialog always-allow and deny (`APPROVE_ALWAYS`, `DENY`; empty when it has none) and how the panel marks it (`ICON`, one single-width character, on `COLOR`, a `#rrggbb` brand colour; without them the panel shows the name's first letter, dimmed), next to the hook it installs (`copilot/hooks.json`, `pi/extension.ts`, and an `install` for Claude, Codex and Gemini, which merges theirs into the JSON file each reads, through `src/hooks-json`). A new folder there is a new built-in harness.
 
 ## Wait for an agent and prompt it
 
@@ -39,7 +39,7 @@ agents-new --dir DIR [--branch BRANCH] [--session SESSION] [--agent AGENT] [--pr
 p=$(agents-new --dir ~/src/app --branch fix/flaky --agent claude --prompt "find and fix the flaky test") && agent-state wait "$p"
 ```
 
-`--branch` makes or reuses a worktree as [`c`](new-agents.md) does. `--session` adds the window to that session, making it if there is none, or `--session new` gives it a session of its own; without it the window joins the caller's session (outside tmux, a new one). `AGENT` names a launch profile, else is a command of its own (`--agent "claude --model opus"`); without it, the default profile. It's typed into the session's shell with the prompt as its last argument (Copilot's with `-i`). `agents-new --profiles` lists the profiles `c` offers, in its order: name, harness, command, tab-separated.
+`--branch` makes or reuses a worktree as [`c`](new-agents.md) does. `--session` adds the window to that session, making it if there is none, or `--session new` gives it a session of its own; without it the window joins the caller's session (outside tmux, a new one). `AGENT` names a launch profile, else is a command of its own (`--agent "claude --model opus"`); without it, the default profile. It's typed into the session's shell with the prompt as its last argument (Copilot's and Gemini's with `-i`). `agents-new --profiles` lists the profiles `c` offers, in its order: name, harness, command, tab-separated.
 
 ## Find a pane
 

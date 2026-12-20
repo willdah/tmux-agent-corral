@@ -50,7 +50,7 @@ for h in $(harnesses); do
   found=1; adapter "$h"
   if [ -x "$HARNESSES/$h/install" ]; then
     while read -r how what; do
-      if [ "$how" = ok ]; then ok "$h: $what"; else fail "$h: $what"; fi
+      case "$how" in ok) ok "$h: $what" ;; warn) warn "$h: $what" ;; *) fail "$h: $what" ;; esac
     done < <("$HARNESSES/$h/install" --check)
   elif [ -z "$HOOK_LINK" ]; then :
   # A link from before 0.15.0 points at hooks/, which is gone, or at a copy
@@ -61,7 +61,7 @@ for h in $(harnesses); do
     fail "$h: $HOOK_LINK points at $(readlink "$HOOK_LINK" || echo 'a file of its own'), not $dest/harnesses/$h/$HOOK; run install.sh"
   else ok "$h: $HOOK_LINK"; fi
 done
-[ "$found" = 1 ] || warn "no Claude Code, Copilot CLI or Pi found; other agents report through agent-state"
+[ "$found" = 1 ] || warn "no Claude Code, Copilot CLI, Pi, Codex CLI or Gemini CLI found; other agents report through agent-state"
 
 # The tmux server.
 if ! tmux info >/dev/null 2>&1; then
@@ -136,14 +136,15 @@ done
 # Agents running in tmux. One that reports nothing was most likely started
 # before its hooks went in. Its process sits anywhere under the pane (a
 # wrapper, a shell), and Claude names its process by its version, so this
-# goes by each process's command line.
+# goes by each process's command line: a node script's (Gemini, npm's Codex)
+# is its script's name, less .js.
 n="$(tmux list-panes -a -f '#{@agent_state}' -F . 2>/dev/null | wc -l | tr -d ' ')"
 ok "$n agent(s) reporting"
 tmux list-panes -a -f '#{==:#{@agent_state},}' -F '#{pane_id} #{pane_pid}' 2>/dev/null |
   while read -r id root; do
     ps -A -o pid=,ppid=,args= | awk -v root="$root" -v names="^($(harnesses | paste -sd'|' -))\$" '
       { kid[$2] = kid[$2] " " $1; a = $3; if (a ~ /(^|\/)node$/) a = $4
-        sub(/.*\//, "", a); cmd[$1] = a }
+        sub(/.*\//, "", a); sub(/\.js$/, "", a); cmd[$1] = a }
       END { q[0] = root; n = 1
         for (i = 0; i < n; i++) {
           if (cmd[q[i]] ~ names) { print cmd[q[i]]; exit }

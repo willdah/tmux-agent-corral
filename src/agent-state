@@ -19,7 +19,8 @@
 #   @agent_dir, @agent_project
 #                 the panel's cached project lookup; cleared here too
 #   @agent_note   a line the panel shows under the row (note, or the wait
-#                 reason a hook's JSON message gives as `input` comes in)
+#                 reason a hook's JSON gives as `input` comes in: its message, or
+#                 Codex's tool_input.description)
 #   @agent_note_auto
 #                 set when that note came from a hook: it goes as the pane
 #                 leaves input. A note from `note` stays until changed
@@ -186,7 +187,7 @@ case "$state" in
     more=(\; set -pu -t "$p" @agent_screen)
     # A hook's note is its wait reason: it goes when the wait does, and never replaces yours.
     if [ "$state" != input ]; then [ -z "$auto" ] || more+=(\; set -pu -t "$p" @agent_note \; set -pu -t "$p" @agent_note_auto)
-    elif [ -z "$note" ] && [ -n "$json" ] && msg="$(jq -r '.message // empty' <<<"$json" 2>/dev/null)" && [ -n "$msg" ]; then
+    elif [ -z "$note" ] && [ -n "$json" ] && msg="$(jq -r '.message // .tool_input.description? // empty' <<<"$json" 2>/dev/null)" && [ -n "$msg" ]; then
       more+=(\; set -p -t "$p" @agent_note "${msg//[$'\t\n\r\037']/ }" \; set -p -t "$p" @agent_note_auto 1)
     fi
     tmux set -p -t "$p" @agent "${2:-claude}" \; \

@@ -49,7 +49,7 @@ No. curl only talks to fzf on `localhost` to refresh the open panel. Nothing lea
 
 It sends one Enter, so you get whatever option the agent's prompt has highlighted, and marks the agent working (`●`) at once. It only does that when the agent is waiting (`▲`), so a stray `y` can't submit a half-typed prompt to a working agent. `m` is the other way round: it refuses a waiting agent, where a digit or an Enter would answer the question.
 
-`Y` and `N` answer the dialog the same way, with the key the harness's `adapter.sh` names: `2` ("yes, and don't ask again") for always, and Escape (Claude) or `3` (Copilot) for deny. A denied agent reads idle (`zᶻ`): it waits for your next prompt. Pi's prompts come from its extensions, so it has neither, and the panel says so instead of guessing. On a dialog that isn't a permission question (Claude asking you to pick an answer, say), `2` picks its second choice.
+`Y` and `N` answer the dialog the same way, with the key the harness's `adapter.sh` names: `2` ("yes, and don't ask again"; `a` to Codex) for always, and Escape (Claude, Gemini), `3` (Copilot) or `n` (Codex) for deny. A denied agent reads idle (`zᶻ`): it waits for your next prompt. Pi's prompts come from its extensions, so it has neither, and Gemini's "allow for this session" isn't always the same digit (an untrusted folder leaves it out), so it has no always; the panel says so instead of guessing. On a dialog that isn't a permission question (Claude asking you to pick an answer, say), `2` picks its second choice.
 
 </details>
 

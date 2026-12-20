@@ -9,6 +9,8 @@ The installer puts the panel at `~/.config/tmux/agents`. Piped in, it clones the
 - **Claude Code:** merges hooks into `~/.claude/settings.json`. Your other settings are left alone, a copy is kept as `settings.json.bak`, and re-running it doesn't add duplicates.
 - **Copilot CLI:** links `~/.copilot/hooks/agent-state.json`.
 - **Pi:** links the `~/.pi/agent/extensions/agent-state.ts` extension.
+- **Codex CLI:** merges hooks into `~/.codex/hooks.json` (`$CODEX_HOME/hooks.json` if you set that), the same way. It never touches `config.toml`, so a `notify` of your own stays as it is. Codex runs a hook only once you have trusted it: after installing, open Codex and review them with `/hooks` (once; again only if they change). The doctor says which it hasn't trusted yet.
+- **Gemini CLI:** merges hooks into `~/.gemini/settings.json`, the same way. Gemini runs them only in a folder you have trusted.
 
 > [!NOTE]
 > The `~/.config/tmux/agents` path is fixed: the hooks and key bindings call it.
