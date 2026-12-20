@@ -207,7 +207,9 @@ done
 # none is looking at the pane. In the background, holding none of the hook's
 # fds: the agent's name comes from the panel's list, which is not instant.
 case "$state" in input) note='▲|needs you' ;; done) note='✓|finished' ;; *) exit 0 ;; esac
-case " $(tmux show -gv @agents_notify_on 2>/dev/null) " in *" $state "*) ;; *) exit 0 ;; esac
+# Unset (a server that hasn't re-read agents.tmux since the upgrade) is the default; empty is none.
+on="$(tmux show -gv @agents_notify_on 2>/dev/null)" || on='input done'
+case " $on " in *" $state "*) ;; *) exit 0 ;; esac
 how="$(tmux show -gv @agents_notify 2>/dev/null)"
 [ -n "$how" ] && [ "$how" != off ] || exit 0
 (

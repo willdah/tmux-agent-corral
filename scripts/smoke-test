@@ -831,11 +831,14 @@ TMUX_PANE=$d "$here/src/agent-state" done </dev/null; sleep 0.3
 t set -g @agents_notify_on ''
 TMUX_PANE=$d "$here/src/agent-state" input </dev/null; sleep 0.3
 [ "$(wc -l <"$nf" | tr -d ' ')" = 2 ] || fail "empty notify_on still notified"
+t set -gu @agents_notify_on   # a server from before the option: the default
+TMUX_PANE=$d "$here/src/agent-state" done </dev/null; sleep 0.3
+[ "$(wc -l <"$nf" | tr -d ' ')" = 3 ] || fail "unset notify_on did not notify"
 t set -g @agents_notify_on 'input done'
 grep -q '^set -goq @agents_notify_on "input done"' "$here/agents.tmux" || fail "agents.tmux default for @agents_notify_on is not input done"
 t set -g @agents_notify off
 TMUX_PANE=$d "$here/src/agent-state" input </dev/null; sleep 0.3
-[ "$(wc -l <"$nf" | tr -d ' ')" = 2 ] || fail "notify off still notified"
+[ "$(wc -l <"$nf" | tr -d ' ')" = 3 ] || fail "notify off still notified"
 t set -g @agents_notify tmux
 TMUX_PANE=$d "$here/src/agent-state" done </dev/null || fail "notify tmux failed"
 grep -q '^set -goq @agents_notify tmux' "$here/agents.tmux" || fail "agents.tmux default is not tmux"
