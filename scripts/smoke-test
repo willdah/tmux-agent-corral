@@ -79,7 +79,8 @@ case "$(t display -p -t "$a" '#{@agent_screen}')" in "$(scr "$a") "[0-9]*) ;; *)
 t set -p -t "$a" @agent_screen "1 $(( $(date +%s) - 31 ))"
 "$here/src/agent-state" sweep
 [ "$(t display -p -t "$a" '#{@agent_state}')" = running ] || fail "a moving screen went idle"
-t set -p -t "$a" @agent_screen "$(scr "$a") $(( $(date +%s) - 29 ))"
+# 20, not 29: a slow runner can take a second to start the sweep, and the clock ticks to 30.
+t set -p -t "$a" @agent_screen "$(scr "$a") $(( $(date +%s) - 20 ))"
 "$here/src/agent-state" sweep
 [ "$(t display -p -t "$a" '#{@agent_state}')" = running ] || fail "a still screen went idle before 30s"
 t set -p -t "$a" @agent_screen "$(scr "$a") $(( $(date +%s) - 31 ))"
@@ -91,6 +92,33 @@ t set -p -t "$a" @agent_screen "$(scr "$a") $(( $(date +%s) - 31 ))"
 [ "$(t display -p -t "$a" '#{@agent_state}')" = running ] || fail "sweep idled a still copilot"
 TMUX_PANE=$a "$here/src/agent-state" idle </dev/null; TMUX_PANE=$a "$here/src/agent-state" running </dev/null
 [ -z "$(t display -p -t "$a" '#{@agent_screen}')" ] || fail "a state change kept @agent_screen"
+# A waiting Claude whose dialog (below the last rule) changes was answered in
+# its pane: it reads running. Above the rule, or a resize, is no answer. The
+# fake dialog draws one change per Enter.
+cat >"$tmp/dialog.awk" <<'AWK'
+BEGIN { printf "a\n─\nb\n"; fflush(); getline x; printf "\033[1;1Hz"; fflush()
+        getline x; printf "\033[3;1Hc"; fflush(); while ((getline x) > 0) ; }
+AWK
+dg="$(t new-window -d -P -F '#{pane_id}' -t side: "awk -f '$tmp/dialog.awk'")"
+for _ in $(seq 30); do t capture-pane -p -t "$dg" | grep -q '^b' && break; sleep 0.1; done
+TMUX_PANE=$dg "$here/src/agent-state" input </dev/null
+"$here/src/agent-state" sweep
+rec="$(t display -p -t "$dg" '#{@agent_screen}')"
+case "$rec" in [0-9]*@[0-9]*x[0-9]*' '[0-9]*) ;; *) fail "sweep did not record the dialog: $rec" ;; esac
+t send-keys -t "$dg" Enter; sleep 0.3
+"$here/src/agent-state" sweep
+[ "$(t display -p -t "$dg" '#{@agent_state}')" = input ] || fail "a change above the dialog read as an answer"
+t set -p -t "$dg" @agent_screen "${rec%@*}@1x1 0"
+"$here/src/agent-state" sweep
+case "$(t display -p -t "$dg" '#{@agent_state} #{@agent_screen}')" in 'input -@'*) ;; *) fail "a resize read as an answer: $(t display -p -t "$dg" '#{@agent_state} #{@agent_screen}')" ;; esac
+"$here/src/agent-state" sweep
+x="$(t display -p -t "$dg" '#{@agent_screen}')"; [ "${x% *}" = "${rec% *}" ] || fail "sweep did not look again after a resize"
+"$here/src/agent-state" sweep
+[ "$(t display -p -t "$dg" '#{@agent_state}')" = input ] || fail "a still dialog read as an answer"
+t send-keys -t "$dg" Enter; sleep 0.3
+"$here/src/agent-state" sweep
+[ "$(t display -p -t "$dg" '#{@agent_state} #{@agent}')" = 'running claude' ] || fail "an answered dialog stayed waiting: $(t display -p -t "$dg" '#{@agent_state} #{@agent}')"
+t kill-pane -t "$dg"
 # --rows: nine tab-separated fields per agent, rank and since leading.
 r="$("$here/src/agents" --rows | grep "	$b	")"
 [ "$(printf '%s' "$r" | awk -F'\t' '{print NF, $1, $2, $3, $4, $5, $6, $7, $8, "<" $9 ">"}')" = "9 0 $since $b input claude smokeproj work work <>" ] || fail "rows record: $r"
@@ -113,6 +141,10 @@ TMUX_PANE=$c "$here/src/agent-state" input <<<"$ask"
 [ "$(t display -p -t "$c" '#{@agent_note}|#{@agent_note_auto}')" = 'Claude needs your permission to use Bash|1' ] || fail "hook note: $(t display -p -t "$c" '#{@agent_note}|#{@agent_note_auto}')"
 TMUX_PANE=$c "$here/src/agent-state" running </dev/null
 [ -z "$(t display -p -t "$c" '#{@agent_note}#{@agent_note_auto}')" ] || fail "hook note outlived the wait"
+TMUX_PANE=$c "$here/src/agent-state" running </dev/null
+# Codex's PermissionRequest gives its reason as tool_input.description.
+TMUX_PANE=$c "$here/src/agent-state" input codex <<<'{"tool_input":{"command":"make","description":"run make?"}}'
+[ "$(t display -p -t "$c" '#{@agent_note}')" = 'run make?' ] || fail "codex hook note: $(t display -p -t "$c" '#{@agent_note}')"
 TMUX_PANE=$c "$here/src/agent-state" input <<<"$ask"; TMUX_PANE=$c "$here/src/agent-state" clear </dev/null
 [ -z "$(t display -p -t "$c" '#{@agent_note}#{@agent_note_auto}')" ] || fail "clear kept the note"
 TMUX_PANE=$c "$here/src/agent-state" done </dev/null
@@ -143,6 +175,29 @@ h="$(NO_COLOR=1 FZF_COLUMNS=14 "$here/src/agents" --list | grep '^-work' | cut -
 [ "${#h}" -le 7 ] || fail "group heading wider than the panel: $h"
 t set -g @agents_group on; "$here/src/agents" --group
 [ "$(t show -gv @agents_group)" = off ] || fail "--group did not turn grouping off"
+# i: idle rows leave the list, but not the counts or --rows; grouped, a
+# heading left with only idle rows goes too. With all of them hidden, a line
+# says so.
+lz="$(t new-session -d -P -F '#{pane_id}' -s lazy 'sleep 600')"
+TMUX_PANE=$lz "$here/src/agent-state" idle </dev/null; TMUX_PANE=$c "$here/src/agent-state" idle </dev/null
+t set -g @agents_hide_idle off; "$here/src/agents" --idle
+[ "$(t show -gv @agents_hide_idle)" = on ] || fail "--idle did not hide idle rows"
+"$here/src/agents" --list | grep -q "^$c" && fail "a hidden idle row is listed"
+"$here/src/agents" --list | grep "^$b" >/dev/null || fail "hiding idle rows hid a waiting one"
+[ "$("$here/src/agents" --rows | grep -c "	idle	")" = 2 ] || fail "--rows left out hidden rows"
+mkdir "$tmp/hide"; AGENTS_STATE="$tmp/hide" "$here/src/agents" --list0 >/dev/null
+[ "$(cut -d' ' -f5 "$tmp/hide/sum")" = 2 ] || fail "hidden rows left the counts: $(cat "$tmp/hide/sum")"
+grep -q "$c" "$tmp/hide/rows" && fail "the panel's rows kept a hidden one"
+t set -g @agents_group on
+"$here/src/agents" --list | grep -q '^-lazy' && fail "a heading of idle rows only is listed"
+"$here/src/agents" --list | grep '^-work' | grep -q 'zᶻ1' || fail "a heading lost its hidden row's count"
+"$here/src/agents" --rows | grep -q '	-lazy	' || fail "--rows left out a hidden heading"
+t set -g @agents_group off
+: >"$tmp/hide/rows"; echo '1 0 0 0 3 0' >"$tmp/hide/sum"
+[ "$(NO_COLOR=1 AGENTS_STATE="$tmp/hide" "$here/src/agents" --frame | tr '\0' '\n')" = '-	  3 idle agents hidden; i shows them' ] || fail "all hidden: $(NO_COLOR=1 AGENTS_STATE="$tmp/hide" "$here/src/agents" --frame)"
+"$here/src/agents" --idle
+[ "$(t show -gv @agents_hide_idle)" = off ] && "$here/src/agents" --list | grep "^$c" >/dev/null || fail "--idle did not show idle rows again"
+t kill-session -t lazy; TMUX_PANE=$c "$here/src/agent-state" done </dev/null
 t select-pane -t "$b" -T '✳ Fix login'
 "$here/src/agents" --list | grep "^$b" | grep -q 'mFix login' || fail "title not shown"
 "$here/src/agents" --list | grep "^$a" | grep -q 'mwork ' || fail "untitled row lost its place"
@@ -232,6 +287,8 @@ t kill-pane -t "$wm"
 # m refuses an agent waiting on you: typed into its question, it would answer it.
 wq="$(t new-window -d -P -F '#{pane_id}' -t side: cat)"; TMUX_PANE=$wq "$here/src/agent-state" input </dev/null
 k ' filter ' '' m "$wq" | grep -q 'waiting on you' || fail "m opened on a waiting agent"
+# It may start waiting while you type: ↵ checks again.
+k ' message · q ' 1 enter "$wq" q | grep -q 'not sent: .*q.* is waiting on you' || fail "message sent to a waiting agent"
 t kill-pane -t "$wq"
 # n on a heading renames its tmux session; it can't go nameless or take a name in use.
 t new-session -d -s tmp 'sleep 600'
@@ -335,6 +392,14 @@ done
 TMUX_PANE=$c "$here/src/agent-state" running copilot </dev/null
 t select-pane -t "$c" -T 'GitHub Copilot'
 "$here/src/agents" --list | grep "^$c" | grep -q $'1;38;2;133;52;243mc.*mwork' || fail "copilot row"
+TMUX_PANE=$c "$here/src/agent-state" done codex </dev/null
+"$here/src/agents" --list | grep "^$c" | grep -q $'1;38;2;16;163;127m⬡' || fail "codex row"
+TMUX_PANE=$c "$here/src/agent-state" running gemini </dev/null
+"$here/src/agents" --list | grep "^$c" | grep -q $'1;38;2;66;133;244m✦' || fail "gemini row"
+# How each new harness takes a first prompt, stops, and answers a dialog.
+for ad in 'codex|--|Escape|a|n' 'gemini|-i|Escape||Escape'; do
+  [ "$(. "$here/src/common.sh"; adapter "${ad%%|*}" && echo "${ad%%|*}|$PROMPT|$INTERRUPT|$APPROVE_ALWAYS|$DENY")" = "$ad" ] || fail "adapter ${ad%%|*}"
+done
 TMUX_PANE=$c "$here/src/agent-state" done pi </dev/null
 t select-pane -t "$c" -T "π - $(basename "$(t display -p -t "$c" '#{pane_current_path}')")"
 "$here/src/agents" --list | grep "^$c" | grep -q $'1;38;2;91;155;200mπ.*mwork' || fail "pi row"
@@ -363,6 +428,28 @@ t set -g @agents_group off
 status="$(t display -p -t "$a" '#{E:status-right}')"
 case "$status" in *'▲▲'*'●'*'✓'*) ;; *) fail "status-right: $status" ;; esac
 case "$status" in *colour214*colour110*colour108*) ;; *) fail "status colours: $status" ;; esac
+# The counted format: a count per state in the same colours, none for a
+# state with none. Both formats are one click range, agents.
+count="$(t display -p '#{E:@agents_status_count}')"
+[ "$(printf '%s' "$count" | sed 's/#\[[^]]*\]//g')" = '▲2 ●1 ✓1' ] || fail "status count: $count"
+case "$count" in '#[range=user|agents]'*colour214*colour110*colour108*'#[norange]') ;; *) fail "status count colours or range: $count" ;; esac
+case "$status" in *'#[range=user|agents]'*'#[norange]'*) ;; *) fail "status range: $status" ;; esac
+TMUX_PANE=$c "$here/src/agent-state" idle </dev/null
+[ "$(t display -p '#{E:@agents_status_count}' | sed 's/#\[[^]]*\]//g')" = '▲2 ●1' ] || fail "status count kept a zero: $(t display -p '#{E:@agents_status_count}')"
+TMUX_PANE=$c "$here/src/agent-state" done </dev/null
+# A click on those opens the popup (tmux 3.4+), and anywhere else does tmux's
+# own thing, again after a reload; a binding of your own is left alone.
+v="$(t display -p '#{version}')"; v="${v#next-}"
+if [ "$(printf '%s\n' 3.4 "${v%%[!0-9.]*}" | sort -V | head -1)" = 3.4 ]; then
+  t source-file "$here/agents.tmux"
+  k="$(t list-keys -T root MouseDown1Status)"
+  case "$k" in *'mouse_status_range},agents}'*display-popup*'"select-window -t ="'|*'mouse_status_range},agents}'*display-popup*'"switch-client -t ="') ;; *) fail "status click binding: $k" ;; esac
+  t bind -n MouseDown1Status display-message mine \; source-file "$here/agents.tmux"
+  [ "$(t list-keys -T root MouseDown1Status | sed 's/.*MouseDown1Status *//')" = 'display-message mine' ] || fail "agents.tmux replaced a MouseDown1Status of your own"
+  t bind -n MouseDown1Status "$(t show -gv @agents_click_was)" \; source-file "$here/agents.tmux"
+else
+  [ "$(t list-keys -T root MouseDown1Status | sed 's/.*MouseDown1Status *//')" = 'select-window -t =' ] || fail "bound the status click on tmux $v, which has no user ranges"
+fi
 t set -g @agent_c_input '#ff8000' \; set -g @agent_c_running brightblue
 status="$(t display -p -t "$a" '#{E:status-right}')"
 case "$status" in *'fg=#ff8000'*'fg=brightblue'*) ;; *) fail "status colours by hex and name: $status" ;; esac
@@ -469,8 +556,8 @@ lit || fail "refocused panel's title not marked: $(title)"
 t capture-pane -p -t "$p" | grep -q 'need you' || fail "no summary in the docked panel: $(t capture-pane -p -t "$p")"
 # The key hints sit in their own box, a line per group: agent, agents, panel.
 keys="$(t capture-pane -p -t "$p" | sed -n '/─ keys ─/,/╰/p')"
-grep -q '│ *↵ jump  y approve  m msg  s stop *│' <<<"$keys" && grep -q '│ *n name  x remove *│' <<<"$keys" \
-  && grep -q '│ */ filter  p peek  d diff  q hide *│' <<<"$keys" || fail "key hints not a line per group in a keys box: $keys"
+grep -q '│ *↵ jump  y approve  Y always  N deny  m msg  s stop *│' <<<"$keys" && grep -q '│ *n name  x remove *│' <<<"$keys" \
+  && grep -q '│ */ filter  i idle  p peek  d diff  q hide *│' <<<"$keys" || fail "key hints not a line per group in a keys box: $keys"
 "$here/src/agents-dock" toggle "$w1"; sleep 0.5
 
 # The working rows animate while you move through the list, and no key is
@@ -488,7 +575,8 @@ wave() { t capture-pane -p -t "$p" | grep "$1 " | perl -CS -ne 'print $1 if /([\
 # sort -u bytewise: macOS's collation takes the braille cells for equal.
 kinds() { printf '%s\n' "$@" | LC_ALL=C sort -u | wc -l | tr -d ' '; }
 top="$(line)" seen=()
-for _ in $(seq 7); do t send-keys -t "$p" j; sleep 0.15; seen+=("$(wave agent1)"); done
+# 0.3s apart: a busy runner can hold frames for a second, so 7 samples in 1s all matched.
+for _ in $(seq 7); do t send-keys -t "$p" j; sleep 0.3; seen+=("$(wave agent1)"); done
 sleep 0.3
 [ "$(line)" = $(( top + 7 )) ] || fail "7 js moved the cursor $(( $(line) - top )) rows"
 [ "$(kinds "${seen[@]}")" -gt 1 ] || fail "the working rows froze while moving: ${seen[*]}"
@@ -531,6 +619,10 @@ t send-keys -t "$p" g; sleep 0.5
 t send-keys -t "$p" G; sleep 0.5
 [ "$(t show -gv @agents_group)" != "$grp" ] || fail "G did not group"
 t send-keys -t "$p" G; sleep 0.5
+t send-keys -t "$p" i; sleep 0.5
+[ "$(t show -gv @agents_hide_idle)" = on ] || fail "i did not hide idle rows"
+t send-keys -t "$p" i; sleep 0.5
+[ "$(t show -gv @agents_hide_idle)" = off ] || fail "a second i did not show them"
 "$here/src/agents-dock" toggle "$w1"; sleep 0.5
 t set -gu @agents_panel_key_preview \; set -gu @agents_panel_key_kill \; set -gu @agents_panel_key_group
 
@@ -539,7 +631,7 @@ t set -gu @agents_panel_key_preview \; set -gu @agents_panel_key_kill \; set -gu
 # switch-client needs a client, so attach a control-mode one. Its hooks would
 # call the installed copy, so drop them until the end: the jump calls follow
 # itself.
-t set-hook -gu 'session-window-changed[40]' \; set-hook -gu 'client-session-changed[40]'
+t set-hook -gu 'session-window-changed[40]' \; set-hook -gu 'client-session-changed[40]' \; set-hook -gu 'pane-focus-in[42]'
 { echo 'refresh-client -C 160x40'; sleep 30; } | t -C attach -t work:1 >/dev/null & cc=$!
 for _ in $(seq 50); do t list-clients | grep -q . && break; sleep 0.1; done
 "$here/src/agents-dock" toggle "$w1"; p="$(t show -gv @agents_dock)"
@@ -589,6 +681,25 @@ t kill-pane -t "$z"
 # With nothing docked, the docked jump still lands.
 t switch-client -t "$w1"; "$here/src/agents" --jump "$c" stay
 landed "$c" "jump with no panel docked"
+# prefix + N: the longest wait on you, else the oldest finished agent, else
+# nobody, which moves nothing. The docked panel follows at its set width,
+# and the agent keeps focus.
+t set -p -t "$b" @agent_since 100 \; set -p -t "$d" @agent_since 200 \; switch-client -t "$w2"
+"$here/src/agents" --next
+[ "$(t display -p '#{pane_id}')" = "$b" ] || fail "--next did not go to the longest wait: $(t display -p '#{pane_id}')"
+TMUX_PANE=$b "$here/src/agent-state" running </dev/null; TMUX_PANE=$d "$here/src/agent-state" running </dev/null
+TMUX_PANE=$c "$here/src/agent-state" done </dev/null
+t set -g @agents_dock_width 70; "$here/src/agents-dock" toggle "$w1"; p="$(t show -gv @agents_dock)"
+[ "$(t display -p -t "$p" '#{pane_width}')" = 70 ] || fail "dock ignored @agents_dock_width: $(t display -p -t "$p" '#{pane_width}')"
+"$here/src/agents" --next
+landed "$c" "--next to a finished agent"
+[ "$(t display -p -t "$p" '#{window_id}')" = "$w2" ] || fail "the panel did not follow --next"
+[ "$(t display -p '#{pane_id}')" = "$c" ] || fail "--next left the focus off the agent"
+[ "$(t display -p -t "$c" '#{@agent_state}')" = idle ] || fail "--next did not mark a finished agent seen"
+"$here/src/agents-dock" toggle "$w2"; t set -gu @agents_dock_width
+t switch-client -t "$w1" \; select-pane -t "$a"; "$here/src/agents" --next
+[ "$(t display -p '#{pane_id}')" = "$a" ] || fail "--next moved with nobody needing you: $(t display -p "#{pane_id}") $("$here/src/agents" --rows)"
+TMUX_PANE=$b "$here/src/agent-state" input </dev/null; TMUX_PANE=$d "$here/src/agent-state" input </dev/null
 kill "$cc" 2>/dev/null || true
 TMUX_PANE=$c "$here/src/agent-state" clear </dev/null
 t source-file "$here/agents.tmux"
@@ -612,6 +723,17 @@ t set -pu -t "$cur" @agent_state \; set -pu -t "$cur" @agent_since
 # seen leaves a waiting agent, and a gone pane, alone.
 "$here/src/agent-state" seen "$b" && [ "$(t display -p -t "$b" '#{@agent_state}')" = input ] || fail "seen touched a waiting agent"
 "$here/src/agent-state" seen %999 || fail "seen on a gone pane failed"
+# Focus sweeps too, with no panel open, but not again within 10s of a sweep.
+hook="$(t show-hooks -g 'pane-focus-in[42]' | sed 's/^[^ ]* //')"
+hook="${hook//\~\/.config\/tmux\/agents/$here}"; hook="${hook//"$HOME"\/.config\/tmux\/agents/$here}"   # tmux may expand ~
+TMUX_PANE=$shell "$here/src/agent-state" running </dev/null
+t set -g @agents_swept "$(( $(date +%s) - 5 ))"
+t run-shell -C "$hook"; sleep 0.5
+[ -n "$(t display -p -t "$shell" '#{@agent_state}')" ] || fail "the focus sweep ran within 10s of another"
+t set -g @agents_swept "$(( $(date +%s) - 11 ))"
+t run-shell -C "$hook"
+for _ in $(seq 20); do [ -z "$(t display -p -t "$shell" '#{@agent_state}')" ] && break; sleep 0.1; done
+[ -z "$(t display -p -t "$shell" '#{@agent_state}')" ] || fail "focus did not sweep a dead agent"
 
 # x: a working Copilot gets C-c once and reads idle, so a second x is refused
 # (another C-c would quit it); any other agent gets Escape, and reads idle too.
@@ -630,6 +752,27 @@ t capture-pane -p -t "$ec" | grep -qF '^[' || fail "x sent no Escape"
 [ "$(t display -p -t "$ec" '#{@agent_state} #{@agent}')" = 'idle claude' ] || fail "claude not idle after x"
 "$here/src/agents" --interrupt "$ec"; sleep 0.3
 [ "$(t capture-pane -p -t "$ec" | grep -o '\^\[' | wc -l | tr -d ' ')" = 1 ] || fail "x sent a second Escape to an idle agent"
+# y: one Enter, and the agent reads working at once: its next hook comes only
+# once the approved tool is done.
+TMUX_PANE=$ec "$here/src/agent-state" input pi </dev/null
+"$here/src/agents" --approve "$ec"
+[ "$(t display -p -t "$ec" '#{@agent_state} #{@agent}')" = 'running pi' ] || fail "approve left the agent waiting: $(t display -p -t "$ec" '#{@agent_state} #{@agent}')"
+# Y and N: the harness's own keys, each only to a waiting agent. Claude's
+# always is the digit 2, its deny Escape, which leaves it idle; Pi has neither,
+# so it gets nothing and stays waiting.
+t send-keys -t "$ec" C-u; t clear-history -t "$ec"; t send-keys -t "$ec" -R
+TMUX_PANE=$ec "$here/src/agent-state" input claude </dev/null
+"$here/src/agents" --always "$ec"; sleep 0.3
+t capture-pane -p -t "$ec" | grep -q '2' && [ "$(t display -p -t "$ec" '#{@agent_state}')" = running ] || fail "always: $(t capture-pane -p -t "$ec" | tr '\n' ' ') $(t display -p -t "$ec" '#{@agent_state}')"
+"$here/src/agents" --deny "$ec"; sleep 0.3
+t capture-pane -p -t "$ec" | grep -qF '^[' && fail "deny sent Escape to a working agent"
+TMUX_PANE=$ec "$here/src/agent-state" input claude </dev/null
+"$here/src/agents" --deny "$ec"; sleep 0.3
+t capture-pane -p -t "$ec" | grep -qF '^[' && [ "$(t display -p -t "$ec" '#{@agent_state} #{@agent}')" = 'idle claude' ] || fail "deny: $(t display -p -t "$ec" '#{@agent_state}')"
+t send-keys -t "$ec" C-u; t clear-history -t "$ec"; t send-keys -t "$ec" -R
+TMUX_PANE=$ec "$here/src/agent-state" input pi </dev/null
+"$here/src/agents" --always "$ec"; "$here/src/agents" --deny "$ec"; sleep 0.3
+[ -z "$(t capture-pane -p -t "$ec" | tr -d '\n ')" ] && [ "$(t display -p -t "$ec" '#{@agent_state}')" = input ] || fail "pi got a guessed key: $(t capture-pane -p -t "$ec")"
 for q in $cp $ec; do t kill-pane -t "$q"; done
 grep -q sessionStart "$here/harnesses/copilot/hooks.json" && fail "copilot sessionStart hook is back: it fires after the first prompt"
 
@@ -682,10 +825,11 @@ sleep 0.3; t capture-pane -p -t "$pc" | grep -q '^again$' || fail "prompt by tar
 [ "$(t display -p -t "$pc" '#{@agent_state} #{@agent}')" = 'running pi' ] || fail "prompt did not mark the agent running"
 "$here/src/agent-state" wait "$pc" done --timeout 1 && fail "wait after prompt returned on the old done"
 t kill-pane -t "$pc"
-# notify: input and done call the notifier with the agent's name, unless a
-# client is looking at that pane; running and idle never do; off is quiet.
-nf="$tmp/notes"; printf '#!/bin/sh\necho "$1" >>"%s"\n' "$nf" >"$tmp/notify"; chmod +x "$tmp/notify"
-t set -g @agents_notify "$tmp/notify"
+# notify: input and done call the notifier with the agent's name and pane,
+# unless a client is looking at that pane; running and idle never do; off is
+# quiet, and so are the states left out of @agents_notify_on.
+nf="$tmp/notes"; printf '#!/bin/sh\necho "$1 $2" >>"%s"\n' "$nf" >"$tmp/notify"; chmod +x "$tmp/notify"
+t set -g @agents_notify "$tmp/notify" \; set-hook -gu 'pane-focus-in[42]'   # it would sweep with the installed copy
 { echo 'refresh-client -C 160x40'; sleep 30; } | t -C attach -t work:1 >/dev/null & nc=$!
 for _ in $(seq 50); do t list-clients | grep -q . && break; sleep 0.1; done
 t select-pane -t "$a"
@@ -694,10 +838,21 @@ TMUX_PANE=$d "$here/src/agent-state" running </dev/null; TMUX_PANE=$d "$here/src
 TMUX_PANE=$a "$here/src/agent-state" done </dev/null   # the client is on this one
 TMUX_PANE=$d "$here/src/agent-state" running </dev/null; TMUX_PANE=$d "$here/src/agent-state" idle </dev/null
 TMUX_PANE=$d "$here/src/agent-state" done </dev/null; sleep 1
-[ "$(LC_ALL=C sort "$nf")" = "$(printf '▲ Side quest #{pane_id} needs you\n✓ Side quest #{pane_id} finished\n' | LC_ALL=C sort)" ] || fail "notify: $(cat "$nf")"
+[ "$(LC_ALL=C sort "$nf")" = "$(printf '▲ Side quest #{pane_id} needs you %s\n✓ Side quest #{pane_id} finished %s\n' "$d" "$d" | LC_ALL=C sort)" ] || fail "notify: $(cat "$nf")"
+t set -g @agents_notify_on input
+TMUX_PANE=$d "$here/src/agent-state" done </dev/null; sleep 0.3
+[ "$(wc -l <"$nf" | tr -d ' ')" = 2 ] || fail "notify_on input still notified done"
+t set -g @agents_notify_on ''
+TMUX_PANE=$d "$here/src/agent-state" input </dev/null; sleep 0.3
+[ "$(wc -l <"$nf" | tr -d ' ')" = 2 ] || fail "empty notify_on still notified"
+t set -gu @agents_notify_on   # a server from before the option: the default
+TMUX_PANE=$d "$here/src/agent-state" done </dev/null; sleep 0.3
+[ "$(wc -l <"$nf" | tr -d ' ')" = 3 ] || fail "unset notify_on did not notify"
+t set -g @agents_notify_on 'input done'
+grep -q '^set -goq @agents_notify_on "input done"' "$here/agents.tmux" || fail "agents.tmux default for @agents_notify_on is not input done"
 t set -g @agents_notify off
 TMUX_PANE=$d "$here/src/agent-state" input </dev/null; sleep 0.3
-[ "$(wc -l <"$nf" | tr -d ' ')" = 2 ] || fail "notify off still notified"
+[ "$(wc -l <"$nf" | tr -d ' ')" = 3 ] || fail "notify off still notified"
 t set -g @agents_notify tmux
 TMUX_PANE=$d "$here/src/agent-state" done </dev/null || fail "notify tmux failed"
 grep -q '^set -goq @agents_notify tmux' "$here/agents.tmux" || fail "agents.tmux default is not tmux"
@@ -745,7 +900,7 @@ said "$nr" 'ran:claude[--flag][--][go]'
 # default leads, then its harness's others, then the other harnesses', then
 # those of none.
 printf '#!/bin/sh\nprintf "ran:aider"; printf "[%%s]" "$@"; echo\nexec sleep 600\n' >"$tmp/bin/aider"; chmod +x "$tmp/bin/aider"
-t set -g @agents_launch_claude '' \; set -g @agents_launch_pi '' \
+t set -g @agents_launch_claude '' \; set -g @agents_launch_pi '' \; set -g @agents_launch_codex '' \; set -g @agents_launch_gemini '' \
   \; set -g @agents_launch_copilot "$tmp/bin/copilot" \
   \; set -g @agents_launch_yolo "$tmp/bin/claude --yolo" \
   \; set -g @agents_launch_hr "env HR=1 $tmp/bin/copilot" \
@@ -763,7 +918,7 @@ nr4="$(new --dir "$proj" --prompt go)"; said "$nr4" 'ran:copilot[-i][go]'   # th
 new --dir "$proj" --agent gone 2>/dev/null && fail "agents-new took a profile not on PATH"
 cp "$tmp/bin/aider" "$tmp/bin/pi"   # on PATH, so only hiding can refuse it
 PATH="$tmp/bin:$PATH" new --dir "$proj" --agent pi 2>/dev/null && fail "agents-new started a hidden profile"
-for o in claude pi copilot yolo hr zz gone default; do t set -gu "@agents_launch_$o"; done
+for o in claude pi copilot codex gemini yolo hr zz gone default; do t set -gu "@agents_launch_$o"; done
 t source-file "$here/agents.tmux"
 for q in $nr $nr2 $nr3 $nr4; do t kill-pane -t "$q"; done
 new --dir "$proj" --branch x --agent "$tmp/bin/claude" 2>/dev/null && fail "agents-new made a branch outside a repo"
@@ -831,16 +986,18 @@ for p in $a $b $d; do TMUX_PANE=$p "$here/src/agent-state" clear </dev/null; don
 [ "$("$here/src/agents" --list | wc -l | tr -d ' ')" = 1 ] || fail "empty state is not one row"
 NO_COLOR=1 "$here/src/agents" --list | grep -q $'\033' && fail "NO_COLOR left colour codes in the empty state"
 
-# The prefix keys: @agents_key and @agents_key_dock, set before agents.tmux
+# The prefix keys: @agents_key, @agents_key_dock and @agents_key_next, set before agents.tmux
 # is sourced; empty binds nothing. Each on a fresh server, as a tmux.conf
 # would be.
 keys() { tmux -L "$sock-k" -f /dev/null new -d \; set -g @x 1 "$@" \; source-file "$here/agents.tmux" \; list-keys -T prefix; tmux -L "$sock-k" kill-server; }
 kb="$(keys)"
 grep -qE -- '-T prefix a +display-popup .*/src/agents$' <<<"$kb" || fail "a does not open the panel: $kb"
 grep -qE -- "-T prefix A +run-shell .*/src/agents-dock toggle '?#\{window_id\}" <<<"$kb" || fail "A does not dock the panel: $kb"
-kb="$(keys \; set -g @agents_key M-a \; set -g @agents_key_dock '')"
+grep -qE -- '-T prefix N +run-shell "?[^ ]*/src/agents --next"?$' <<<"$kb" || fail "N does not jump to the agent that needs you: $kb"
+kb="$(keys \; set -g @agents_key M-a \; set -g @agents_key_dock '' \; set -g @agents_key_next '')"
 grep -qE -- '-T prefix M-a +display-popup .*/src/agents$' <<<"$kb" || fail "@agents_key not bound: $kb"
 grep -q 'agents-dock' <<<"$kb" && fail "empty @agents_key_dock still bound: $kb"
+grep -q 'agents --next' <<<"$kb" && fail "empty @agents_key_next still bound: $kb"
 grep -qE -- '-T prefix a +display-popup' <<<"$kb" && fail "a still bound with @agents_key set: $kb"
 kb="$(keys \; set -g @agents_key 0)"   # a format's false, but a key
 grep -qE -- '-T prefix 0 +display-popup .*/src/agents$' <<<"$kb" || fail "@agents_key 0 not bound: $kb"
@@ -854,14 +1011,27 @@ grep -qE -- '-T prefix a +display-popup .*-h "?85%"? -w "?100%"? ' <<<"$kb" || f
 
 # install.sh, in a throwaway home with no tmux server to reload: the tmux.conf
 # block goes in once, and --remove takes out only that.
-# Claude, Copilot and Pi look installed, and Claude already has a hook of the
-# user's own that must survive both.
-h="$tmp/home"; mkdir -p "$h/.claude" "$h/.copilot" "$h/.pi"; printf 'set -g mouse on\n' >"$h/.tmux.conf"
+# Every harness looks installed, and Claude, Codex and Gemini already have a
+# hook of the user's own that must survive both.
+h="$tmp/home"; mkdir -p "$h/.claude" "$h/.copilot" "$h/.pi" "$h/.codex" "$h/.gemini"; printf 'set -g mouse on\n' >"$h/.tmux.conf"
 mine='{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo mine"}]}]}}'
-printf '%s\n' "$mine" >"$h/.claude/settings.json"
-inst() { out="$(env -u TMUX HOME="$h" TMUX_TMPDIR="$tmp" "$here/install.sh" "$@" 2>&1)" || fail "install.sh $*: $out"; }
-ours() { jq '[.hooks[][].hooks[] | select(.command | test("agent-state"))] | length' "$h/.claude/settings.json"; }
+gmine='{"security":{"auth":1},"hooks":{"AfterAgent":[{"hooks":[{"type":"command","command":"echo mine"}]}]}}'
+printf '%s\n' "$mine" >"$h/.claude/settings.json"; printf '%s\n' "$mine" >"$h/.codex/hooks.json"
+printf '%s\n' "$gmine" >"$h/.gemini/settings.json"; printf 'notify = ["mine"]\n' >"$h/.codex/config.toml"
+inst() { out="$(env -u TMUX -u CODEX_HOME HOME="$h" TMUX_TMPDIR="$tmp" "$here/install.sh" "$@" 2>&1)" || fail "install.sh $*: $out"; }
+ours() { jq '[.hooks[][].hooks[] | select(.command | test("agent-state"))] | length' "${1:-$h/.claude/settings.json}"; }
 inst; inst
+[ "$(ours "$h/.codex/hooks.json")" = 7 ] || fail "codex hooks: want 7 of ours after two installs, got $(ours "$h/.codex/hooks.json")"
+[ "$(ours "$h/.gemini/settings.json")" = 9 ] || fail "gemini hooks: want 9 of ours after two installs, got $(ours "$h/.gemini/settings.json")"
+jq -e '.hooks.Interrupt[0].hooks[0] | .timeout == 3 and (.command | endswith("agent-state\" idle codex"))' "$h/.codex/hooks.json" >/dev/null || fail "codex Interrupt hook: $(jq -c .hooks.Interrupt "$h/.codex/hooks.json")"
+jq -e '.hooks.Notification[0] | .matcher == "ToolPermission" and .hooks[0].timeout == 5000 and (.hooks[0].command | endswith(" input gemini"))' "$h/.gemini/settings.json" >/dev/null || fail "gemini Notification hook: $(jq -c .hooks.Notification "$h/.gemini/settings.json")"
+jq -e '.hooks.AfterAgent[] | select(.hooks[0].command == "echo mine")' "$h/.gemini/settings.json" >/dev/null || fail "install dropped the user's gemini hook"
+[ "$(cat "$h/.codex/config.toml")" = 'notify = ["mine"]' ] || fail "install touched codex's config.toml"
+# Codex runs a hook only once trusted, keyed by file, event, group, handler.
+for e in session_start user_prompt_submit post_tool_use permission_request interrupt session_end stop; do
+  g=0; [ $e = stop ] && g=1
+  printf '[hooks.state."%s:%s:%s:0"]\ntrusted_hash = "sha256:x"\n' "$h/.codex/hooks.json" $e $g >>"$h/.codex/config.toml"
+done
 [ "$(grep -c 'tmux-agent-corral >>>' "$h/.tmux.conf")" = 1 ] || fail "install.sh block not added exactly once"
 [ -L "$h/.config/tmux/agents" ] || fail "install.sh did not link the clone"
 [ "$(ours)" = 6 ] || fail "claude hooks: want 6 of ours after two installs, got $(ours)"
@@ -870,7 +1040,7 @@ jq -e '.hooks.Stop[] | select(.hooks[0].command == "echo mine")' "$h/.claude/set
 [ "$(readlink "$h/.pi/agent/extensions/agent-state.ts")" = "$h/.config/tmux/agents/harnesses/pi/extension.ts" ] || fail "install.sh did not link the pi extension"
 jq empty "$here/harnesses/copilot/hooks.json" || fail "harnesses/copilot/hooks.json is not valid JSON"
 # doctor, on that install and this server: all good; then each break is named.
-doc() { out="$(NO_COLOR=1 HOME="$h" "$here/src/doctor" 2>&1)"; }
+doc() { out="$(NO_COLOR=1 HOME="$h" CODEX_HOME='' "$here/src/doctor" 2>&1)"; }
 doc || fail "doctor failed on a good install: $out"
 case "$out" in *fail*|*warn*) fail "doctor complained about a good install: $out" ;; esac
 ag="$(t new-window -d -P -F '#{pane_id}' -t side: "bash -c 'exec -a claude sleep 600'")"
@@ -881,7 +1051,9 @@ t kill-pane -t "$ag"
 t set -g @agents_notify /no/such/notifier
 doc && fail "doctor passed a missing notifier"
 case "$out" in *'fail @agents_notify runs /no/such/notifier'*) ;; *) fail "doctor on the notifier: $out" ;; esac
-t set -g @agents_notify off
+t set -g @agents_notify off \; set -g @agents_notify_on 'input finished'
+doc; case "$out" in *'warn @agents_notify_on has finished'*) ;; *) fail "doctor on @agents_notify_on: $out" ;; esac
+t set -g @agents_notify_on 'input done'
 # Settings: a bare colour index (tmux styles refuse it), a colour the panel
 # can't place, two panel actions on one key, a profile off PATH, and a prefix
 # key set too late to be bound.
@@ -900,7 +1072,11 @@ t set -gu @agents_panel_key_group \; set -g @agents_launch_zz /no/such/agent
 doc; case "$out" in *"warn @agents_launch_zz runs /no/such/agent, which isn't on PATH"*) ;; *) fail "doctor on a profile off PATH: $out" ;; esac
 t set -gu @agents_launch_zz \; set -g @agents_key M-z
 doc; case "$out" in *"warn @agents_key is M-z, but prefix M-z doesn't open the panel"*) ;; *) fail "doctor on a late @agents_key: $out" ;; esac
-t set -g @agents_key a
+t set -g @agents_key a \; set -g @agents_key_next M-n
+doc; case "$out" in *"warn @agents_key_next is M-n, but prefix M-n doesn't jump to the agent that needs you"*) ;; *) fail "doctor on a late @agents_key_next: $out" ;; esac
+t set -g @agents_key_next N \; set -g @agents_dock_width 30%
+doc; case "$out" in *"warn @agents_dock_width isn't a number of cells"*) ;; *) fail "doctor on a dock width: $out" ;; esac
+t set -gu @agents_dock_width
 # A hook link that resolves, but not to this install's hook (a copy left from
 # before the move to harnesses/).
 ln -sfn "$here/README.md" "$h/.copilot/hooks/agent-state.json"
@@ -912,11 +1088,18 @@ case "$out" in *'fail copilot: no '*) ;; *) fail "doctor on copilot: $out" ;; es
 jq '.hooks.Stop |= map(select(any(.hooks[]; .command | test("agent-state")) | not))' "$h/.claude/settings.json" >"$tmp/s.json" && mv "$tmp/s.json" "$h/.claude/settings.json"
 doc && fail "doctor passed a missing claude hook"
 case "$out" in *'fail claude: no hook for Stop'*) ;; *) fail "doctor on claude's hooks: $out" ;; esac
+grep -v 'interrupt:0:0' "$h/.codex/config.toml" >"$tmp/c.toml" && mv "$tmp/c.toml" "$h/.codex/config.toml"
+doc || :; case "$out" in *"warn codex: Codex hasn't trusted the hooks for Interrupt yet"*) ;; *) fail "doctor on codex's trust: $out" ;; esac
+jq '.hooksConfig.enabled = false' "$h/.gemini/settings.json" >"$tmp/s.json" && mv "$tmp/s.json" "$h/.gemini/settings.json"
+doc && fail "doctor passed gemini hooks turned off"; case "$out" in *"fail gemini: hooksConfig.enabled is off"*) ;; *) fail "doctor on gemini's switch: $out" ;; esac
+jq 'del(.hooksConfig)' "$h/.gemini/settings.json" >"$tmp/s.json" && mv "$tmp/s.json" "$h/.gemini/settings.json"
 inst
 inst --remove
 [ "$(cat "$h/.tmux.conf")" = 'set -g mouse on' ] || fail "install.sh --remove left: $(cat "$h/.tmux.conf")"
 [ -e "$h/.config/tmux/agents" ] && fail "install.sh --remove left the link"
 [ "$(jq -cS . "$h/.claude/settings.json")" = "$(jq -cS . <<<"$mine")" ] || fail "claude --remove left: $(jq -c . "$h/.claude/settings.json")"
+[ "$(jq -cS . "$h/.codex/hooks.json")" = "$(jq -cS . <<<"$mine")" ] || fail "codex --remove left: $(jq -c . "$h/.codex/hooks.json")"
+[ "$(jq -cS . "$h/.gemini/settings.json")" = "$(jq -cS . <<<"$gmine")" ] || fail "gemini --remove left: $(jq -c . "$h/.gemini/settings.json")"
 [ -e "$h/.copilot/hooks/agent-state.json" ] && fail "install.sh --remove left the copilot hooks"
 [ -e "$h/.pi/agent/extensions/agent-state.ts" ] && fail "install.sh --remove left the pi extension"
 inst --no-tmux-conf
@@ -925,7 +1108,7 @@ grep -q corral "$h/.tmux.conf" && fail "--no-tmux-conf edited tmux.conf"
 # ~/.config/tmux may be a link into a dotfiles repo.
 h="$tmp/home2"; mkdir -p "$h/.config" "$tmp/dotfiles/tmux/agents"; ln -s "$tmp/dotfiles/tmux" "$h/.config/tmux"
 (cd "$here" && git ls-files -z | xargs -0 tar cf -) | tar xf - -C "$tmp/dotfiles/tmux/agents"
-out="$(env -u TMUX HOME="$h" TMUX_TMPDIR="$tmp" "$h/.config/tmux/agents/install.sh" --no-tmux-conf 2>&1)" ||
+out="$(env -u TMUX -u CODEX_HOME HOME="$h" TMUX_TMPDIR="$tmp" "$h/.config/tmux/agents/install.sh" --no-tmux-conf 2>&1)" ||
   fail "install.sh from a clone under a linked ~/.config/tmux: $out"
 
 # The release's changelog entry: a merge body is the PR title, footers count,

@@ -19,7 +19,7 @@ No. `agent-state` always exits 0 and swallows its own errors, so the worst that 
 <details>
 <summary><b>A pane is stuck on <code>●</code> (or anything else).</b></summary>
 
-Usually that's an Escape typed into Claude's pane (see [Known limits](known-limits.md)); with a panel open it turns idle within about 30s, your next prompt fixes it too, and interrupting with `s` from the panel avoids it. To clear it by hand, run `~/.config/tmux/agents/src/agent-state clear` in that pane. Closing the pane also clears it, because the state lives in the pane.
+Usually that's an Escape typed into Claude's pane, or a permission dialog answered there (see [Known limits](known-limits.md)). A sweep fixes both: an open panel runs one every 10s, and with none open, moving to another pane, window or session does, at most every 10s. A `●` turns idle once its screen has stood still for about 30s; a `▲` turns to `●` once its dialog has changed. Your next prompt fixes it too, and `s` and `y` in the panel avoid it. To clear it by hand, run `~/.config/tmux/agents/src/agent-state clear` in that pane. Closing the pane also clears it, because the state lives in the pane.
 
 </details>
 
@@ -33,7 +33,7 @@ It works when tmux runs on the same machine as the agent. If you SSH out of a tm
 <details>
 <summary><b>Is something running in the background all the time?</b></summary>
 
-No. The status line and tabs are plain tmux formats that read pane options. The panel refreshes only while it's open (on each state change, and every 10 seconds), and the dock hooks do nothing while it's undocked.
+No. The status line and tabs are plain tmux formats that read pane options. The panel refreshes only while it's open (on each state change, and every 10 seconds), and the dock hooks do nothing while it's undocked. Moving to another pane, window or session starts one short sweep in the background, at most every 10 seconds, so a dead agent's mark goes without a panel open.
 
 </details>
 
@@ -47,18 +47,21 @@ No. curl only talks to fzf on `localhost` to refresh the open panel. Nothing lea
 <details>
 <summary><b>What does <code>y</code> actually approve?</b></summary>
 
-It sends one Enter, so you get whatever option the agent's prompt has highlighted. It only does that when the agent is waiting (`▲`), so a stray `y` can't submit a half-typed prompt to a working agent.
+It sends one Enter, so you get whatever option the agent's prompt has highlighted, and marks the agent working (`●`) at once. It only does that when the agent is waiting (`▲`), so a stray `y` can't submit a half-typed prompt to a working agent. `m` is the other way round: it refuses a waiting agent, where a digit or an Enter would answer the question.
+
+`Y` and `N` answer the dialog the same way, with the key the harness's `adapter.sh` names: `2` ("yes, and don't ask again"; `a` to Codex) for always, and Escape (Claude, Gemini), `3` (Copilot) or `n` (Codex) for deny. A denied agent reads idle (`zᶻ`): it waits for your next prompt. Pi's prompts come from its extensions, so it has neither, and Gemini's "allow for this session" isn't always the same digit (an untrusted folder leaves it out), so it has no always; the panel says so instead of guessing. On a dialog that isn't a permission question (Claude asking you to pick an answer, say), `2` picks its second choice.
 
 </details>
 
 <details>
-<summary><b>I already use <code>prefix + a</code> / <code>prefix + A</code>.</b></summary>
+<summary><b>I already use <code>prefix + a</code> / <code>prefix + A</code> / <code>prefix + N</code>.</b></summary>
 
 Pick others **before** the `source-file` line (the keys are bound as it's read); an empty one binds nothing:
 
 ```tmux
 set -g @agents_key      g
 set -g @agents_key_dock G
+set -g @agents_key_next ""   # no key for the jump to the agent that needs you
 source-file ~/.config/tmux/agents/agents.tmux
 ```
 

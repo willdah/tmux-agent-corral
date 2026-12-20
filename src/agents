@@ -20,13 +20,18 @@
 #                     note. Grouped, a heading record leads each session: rank
 #                     H, its counts by rank in the state field, -<session> as id.
 #   agents --diff PANE  the preview's diff view: PANE's repo against HEAD
+#   agents --next     jump to the agent that needs you (prefix + N), else say nobody does
+#   agents --click    bind a click on the status marks to the popup (agents.tmux runs it)
 #
 # A row shows its repo's changes against HEAD (+added-removed lines) after the
 # project, and the agent's note (agent-state note) on a dim line under it.
 #
-# Keys: ↵ jump · y approve · m message · s stop · n rename · x remove · c new · / filter · g group · p preview · d diff · q hide · r refresh
+# Keys: ↵ jump · y approve · Y always · N deny · m message · s stop · n rename · x remove · c new · / filter · g group · i idle · p preview · d diff · q hide · r refresh
 # (@agents_panel_key_<action> moves one; agents --keys lists them as set:
 # action, key, popup hint, dock hint).
+#
+# With @agents_hide_idle on (i toggles it), idle rows leave the list but
+# still count in the summary and the headings; --rows lists them all.
 #
 # With @agents_group on (g toggles it), the rows sit under a heading per tmux
 # session, each in the usual order. The session holding the most urgent row
@@ -311,12 +316,22 @@ panel_cols() {
   cols=$(( cols - 7 ))
 }
 
-# keep <rows>: the panel's copy of the rows, and their counts, for --tick,
-# --frame and --header. Each lands whole (mv), as a frame may be reading.
+# shown <rows>: the rows the list shows. With @agents_hide_idle on ($hide),
+# that is none idle, nor a heading left with none; the counts keep them all.
+shown() {
+  if [ "${hide:-}" = on ]; then
+    printf '%s\n' "$1" | awk -F"$US" '$1 == "H" { split($4, n, " "); if (n[1] + n[2] + n[4] == 0) next } $1 != 2'
+  else printf '%s\n' "$1"; fi
+}
+
+# keep <rows>: the panel's copy of the rows it shows, and the counts of all of
+# them, for --tick, --frame and --header. Each lands whole (mv), as a frame
+# may be reading.
 keep() {
   local s="$AGENTS_STATE" gen=0
   read -r gen _ 2>/dev/null <"$s/sum" || true
-  printf '%s\n' "$1" >"$s/rows.$$" && mv "$s/rows.$$" "$s/rows"
+  hide="${hide-$(tmux show -gv @agents_hide_idle 2>/dev/null || true)}"
+  shown "$1" >"$s/rows.$$" && mv "$s/rows.$$" "$s/rows"
   printf '%s\n' "$1" | awk -F"$US" -v g=$(( gen + 1 )) '
     $1 == "H" || $3 == "" { next }
     { c[$4]++; t++ }
@@ -327,12 +342,15 @@ keep() {
 
 # list [cached]: the rows for fzf; cached draws a frame from the panel's copy.
 list() {
-  local rows now cols
+  local rows now cols hide nidle=0
   if [ "${1:-}" = cached ]; then rows="$(cat "$AGENTS_STATE/rows")"
   else
     rows="$(rows)"
+    hide="$(tmux show -gv @agents_hide_idle 2>/dev/null || true)"
     # Fresher than any staged refresh.
     [ -z "${AGENTS_STATE:-}" ] || { rm -f "$AGENTS_STATE/next"; keep "$rows"; }
+    [ -n "${AGENTS_STATE:-}" ] || nidle="$(printf '%s\n' "$rows" | grep -c "^2$US" || true)"
+    rows="$(shown "$rows")"
   fi
   now="$(date +%s)"
 
@@ -359,7 +377,13 @@ list() {
   [ "$hn" -le "$rw" ] || { tw=$(( tw + hn - rw )); rw=$hn; }
 
   if [ -z "$rows" ]; then
-    printf -- '-\t%s  no agents yet. Start claude, copilot or pi in any pane.%s\n' "$DIM" "$R"
+    # Nothing shown but idle agents: they are hidden, not gone.
+    [ -z "${AGENTS_STATE:-}" ] || read -r _ _ _ _ nidle _ 2>/dev/null <"$AGENTS_STATE/sum" || true
+    if [ "$nidle" -gt 0 ]; then
+      local k s=s; k="$(keymap | awk '$1 == "idle" { print $2 }')"
+      [ "$nidle" -gt 1 ] || s=''
+      printf -- '-\t%s  %s idle agent%s hidden%s%s\n' "$DIM" "$nidle" "$s" "${k:+; $k shows them}" "$R"
+    else printf -- '-\t%s  no agents yet. Start claude, copilot, pi, codex or gemini in any pane.%s\n' "$DIM" "$R"; fi
     return
   fi
 
@@ -495,29 +519,67 @@ is_pane() { case "${1:-}" in %*) return 0 ;; esac; return 1; }
 # With "stay" (the docked panel), the panel moves to the agent's window in the
 # same tmux call as the switch, so the switch hooks find it already there and
 # tmux draws only the end result. It then takes focus back: the agent is that
-# window's last pane. Where the panel can't follow (a zoomed or narrow window)
-# the agent keeps focus. Either way the focus hook may not fire on the agent,
-# so mark a finished one seen here, once the switch is drawn.
+# window's last pane. "follow" (--next) moves the panel the same way but
+# leaves the agent focused. Where the panel can't follow (a zoomed or narrow
+# window) the agent keeps focus. Either way the focus hook may not fire on
+# the agent, so mark a finished one seen here, once the switch is drawn.
 jump() {
   is_pane "${1:-}" || return 0
   local go=(switch-client -t "$1" \; select-window -t "$1" \; select-pane -t "$1") dock
-  [ "${2:-}" = stay ] || { tmux "${go[@]}"; return 0; }
-  dock="$(tmux show -gv @agents_dock 2>/dev/null)" && go+=(\; select-pane -t "$dock")
+  [ -n "${2:-}" ] || { tmux "${go[@]}"; return 0; }
+  if [ "$2" = stay ] && dock="$(tmux show -gv @agents_dock 2>/dev/null)"; then go+=(\; select-pane -t "$dock"); fi
   "${self%/*}/agents-dock" follow "$(tmux display -p -t "$1" '#{window_id}')" "${go[@]}" ||
     { [ $? = 2 ] && tmux display-message "agents: the panel could not follow"; }
   "${self%/*}/agent-state" seen "$1"
+}
+
+# next: jump to the agent that needs you: the longest wait on you, else the
+# finished one that has waited longest to be seen. The first row says which,
+# grouped or not; sweep first, so a dead agent's mark doesn't win.
+next() {
+  local id
+  "${self%/*}/agent-state" sweep
+  id="$(nostat=1 rows | awk -F"$US" '$1 != "H" && !n++ && $1 <= 1 { print $3 }')"
+  [ -n "$id" ] || { tmux display-message "agents: nobody needs you"; return 0; }
+  jump "$id" follow
+}
+
+# click: bind a click on the status marks (their range, agents) to the popup;
+# anywhere else on the status line MouseDown1Status does what it did. Only
+# tmux's own binding is wrapped, never one of yours; the first one found is
+# kept in @agents_click_was for a reload, which finds ours. User ranges came
+# in tmux 3.4.
+click() {
+  local v cur
+  v="$(tmux display -p '#{version}')"; v="${v#next-}"
+  atleast "${v%%[!0-9.]*}" 3.4 || return 0
+  cur="$(tmux list-keys -T root MouseDown1Status 2>/dev/null)" || return 0
+  cur="${cur#*MouseDown1Status}"; cur="${cur#"${cur%%[! ]*}"}"
+  case "$cur" in
+    *'mouse_status_range},agents}'*) cur="$(tmux show -gv @agents_click_was 2>/dev/null)" || return 0 ;;
+    'select-window -t ='|'switch-client -t =') tmux set -g @agents_click_was "$cur" ;;
+    *) return 0 ;;
+  esac
+  tmux bind -N "Agents panel, from the status marks" -n MouseDown1Status if -F '#{==:#{mouse_status_range},agents}' \
+    "display-popup -B -E -w '$(tmux show -gv @agents_popup_width)' -h '$(tmux show -gv @agents_popup_height)' ~/.config/tmux/agents/src/agents" "$cur"
 }
 
 # Only an agent that is actually waiting gets keystrokes; anywhere else an
 # Enter or Escape lands in whatever happens to be on screen.
 waiting() { [ "$(tmux display -p -t "$1" '#{@agent_state}' 2>/dev/null)" = input ]; }
 
-approve() {
+# answer PANE approve|always|deny: approve sends Enter, always and deny the
+# keys the agent's adapter names; a harness with none gets told so, not a guess.
+answer() {
   is_pane "${1:-}" && waiting "$1" || { tmux display-message "agents: that one isn't waiting for you"; return 0; }
-  tmux send-keys -t "$1" Enter
-  # No hook fires until the approved tool ends, so it would read needs you
-  # all through a long one.
-  TMUX_PANE="$1" "${self%/*}/agent-state" running "$(tmux display -p -t "$1" '#{@agent}' 2>/dev/null)" </dev/null
+  local agent key st=running; agent="$(tmux display -p -t "$1" '#{@agent}' 2>/dev/null)"
+  adapter "$agent" || true
+  case "$2" in (always) key=$APPROVE_ALWAYS ;; (deny) key=$DENY st=idle ;; (*) key=Enter ;; esac
+  [ -n "$key" ] || { tmux display-message "agents: the panel has no $2 key for ${agent:-this agent}; answer it in its pane"; return 0; }
+  tmux send-keys -t "$1" "$key"
+  # Its next hook comes once the approved tool is done, which may be minutes;
+  # a denial fires none, and the agent waits for your next prompt.
+  TMUX_PANE="$1" "${self%/*}/agent-state" "$st" "$agent" </dev/null
 }
 
 # Escape (C-c for Copilot) stops a working agent; on a prompt it would dismiss
@@ -638,8 +700,9 @@ slash() {
 # m and n turn fzf's own input line into a field for the selected agent, so
 # the panel never leaves the screen. fzf runs key for each step ($AGENTS_* set
 # by panel):
-#   key m|n PANE            open the field, on an agent's row only; n also
-#                           on a group heading, to rename its session
+#   key m|n PANE [SHOWN]    open the field, on an agent's row only; n also
+#                           on a group heading, to rename its session. m
+#                           refuses an agent waiting on you, in the footer
 #   key message|rename SHOWN  the field's label, naming the agent, cut for the dock
 #   key d PANE              ask, in the input field, before removing an agent's pane
 #   key kill SHOWN          its amber label, naming the agent, cut for the dock
@@ -678,6 +741,7 @@ key() {
                           printf ' %s · %s ' "$1" "$n"
                           return ;;
     'enter: message · '*) if [ -z "$FZF_QUERY" ]; then :
+                          elif waiting "$2"; then did="${AMBER}✗${R} not sent: $TEXT$3$R is waiting on you; answer it first"
                           elif message "$2" "$FZF_QUERY" 2>/dev/null; then did="${GREEN}✓${R} sent to $TEXT$3"
                           else did="${AMBER}✗${R} not sent: $TEXT$3$R is gone"; fi ;;
     'enter: rename · '*) local out
@@ -780,12 +844,15 @@ keymap() {
     [ -z "${k[1]}" ] || printf '%s %s %s %s\n' "${k[@]}"
   done <<'KEYS'
 approve   y approve   approve
+always    Y always    always
+deny      N deny      deny
 message   m message   msg
 interrupt s interrupt stop
 rename    n rename    name
 kill      x remove    remove
 new       c new       -
 group     g group     -
+idle      i idle      idle
 preview   p preview   peek
 diff      d diff      diff
 close     q hide      hide
@@ -835,16 +902,16 @@ panel() {
   addhint ↵ jump
   while read -r -a k; do
     a="${k[0]}"
-    case "$a" in approve|message|interrupt) gk=1 ;; rename|kill|new) gk=2 ;; *) gk=3 ;; esac
+    case "$a" in approve|always|deny|message|interrupt) gk=1 ;; rename|kill|new) gk=2 ;; *) gk=3 ;; esac
     if [ "$gk" -gt "$g" ]; then newline; [ "$gk" = 3 ] && addhint / filter; g=$gk; fi
     case "$a" in
-      approve)   binds+=(--bind="${k[1]}:execute-silent($self --approve {1})+track-current+reload-sync($self --list0)") ;;
-      message)   binds+=(--bind="${k[1]}:transform($self --key m {1})") ;;
+      approve|always|deny) binds+=(--bind="${k[1]}:execute-silent($self --$a {1})+track-current+reload-sync($self --list0)") ;;
+      message)   binds+=(--bind="${k[1]}:transform($self --key m {1} {3})") ;;
       rename)    binds+=(--bind="${k[1]}:transform($self --key n {1})") ;;
       interrupt) binds+=(--bind="${k[1]}:execute-silent($self --interrupt {1})") ;;
       kill)      binds+=(--bind="${k[1]}:transform($self --key d {1})") ;;
       new)       binds+=(--bind="${k[1]}:$new") ;;
-      group)     binds+=(--bind="${k[1]}:execute-silent($self --group)+track-current+reload-sync($self --list0)") ;;
+      group|idle) binds+=(--bind="${k[1]}:execute-silent($self --$a)+track-current+reload-sync($self --list0)") ;;
       preview)   binds+=(--bind="${k[1]}:toggle-preview+transform-preview-label:$label") ;;
       diff)      binds+=(--bind="${k[1]}:transform($self --view)+show-preview+refresh-preview+transform-preview-label:$label") ;;
       close)     binds+=(--bind="${k[1]}:abort") ;;
@@ -941,12 +1008,16 @@ case "${1:-}" in
   --label)     label ;;
   --ping)      ping ;;
   --jump)      jump "${2:-}" "${3:-}" ;;
-  --approve)   approve "${2:-}" ;;
+  --next)      next ;;
+  --click)     click ;;
+  --approve|--always|--deny)   answer "${2:-}" "${1#--}" ;;
   --interrupt) interrupt "${2:-}" ;;
   --message)   shift; message "$@" ;;
   --rename)    shift; rename "$@" ;;
   --key)       shift; key "$@" ;;
   # g: flip grouping, and wake every open panel so popup and dock agree.
   --group)     tmux set -gF @agents_group '#{?#{==:#{@agents_group},on},off,on}' \; wait-for -S agents ;;
+  # i: the same for hiding idle rows.
+  --idle)      tmux set -gF @agents_hide_idle '#{?#{==:#{@agents_hide_idle},on},off,on}' \; wait-for -S agents ;;
   *)           die "usage: $(basename "$0") [--watch|--list]" ;;
 esac

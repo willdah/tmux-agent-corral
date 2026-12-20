@@ -50,7 +50,7 @@ for h in $(harnesses); do
   found=1; adapter "$h"
   if [ -x "$HARNESSES/$h/install" ]; then
     while read -r how what; do
-      if [ "$how" = ok ]; then ok "$h: $what"; else fail "$h: $what"; fi
+      case "$how" in ok) ok "$h: $what" ;; warn) warn "$h: $what" ;; *) fail "$h: $what" ;; esac
     done < <("$HARNESSES/$h/install" --check)
   elif [ -z "$HOOK_LINK" ]; then :
   # A link from before 0.15.0 points at hooks/, which is gone, or at a copy
@@ -61,7 +61,7 @@ for h in $(harnesses); do
     fail "$h: $HOOK_LINK points at $(readlink "$HOOK_LINK" || echo 'a file of its own'), not $dest/harnesses/$h/$HOOK; run install.sh"
   else ok "$h: $HOOK_LINK"; fi
 done
-[ "$found" = 1 ] || warn "no Claude Code, Copilot CLI or Pi found; other agents report through agent-state"
+[ "$found" = 1 ] || warn "no Claude Code, Copilot CLI, Pi, Codex CLI or Gemini CLI found; other agents report through agent-state"
 
 # The tmux server.
 if ! tmux info >/dev/null 2>&1; then
@@ -81,6 +81,10 @@ bound() {
 }
 bound @agents_key 'src/agents$' 'open the panel'
 bound @agents_key_dock 'agents-dock toggle' 'dock the panel'
+bound @agents_key_next 'agents --next' 'jump to the agent that needs you'
+case "$(tmux show -gv @agents_dock_width 2>/dev/null)" in
+  *[!0-9]*|0*) warn "@agents_dock_width isn't a number of cells, so the docked panel is 64 wide" ;;
+esac
 # Colours: tmux styles take no bare index, and the panel places only these.
 for o in input running done text dim border bg; do
   v="$(tmux show -gv "@agent_c_$o" 2>/dev/null)" || continue
@@ -108,8 +112,9 @@ launch_names | while read -r n; do
   [ "$c" = "$n" ] && [ -f "$HARNESSES/$n/adapter.sh" ] && continue
   runnable "$c" || warn "@agents_launch_$n runs ${c%% *}, which isn't on PATH, so c doesn't offer it"
 done
+# @agents_status_count matches this too.
 tmux show -gv status-right 2>/dev/null | grep -qF '@agents_status' ||
-  warn 'status-right has no #{E:@agents_status}, so the status line shows no marks'
+  warn 'status-right has no #{E:@agents_status} or #{E:@agents_status_count}, so the status line shows no marks'
 tmux show -gv window-status-format 2>/dev/null | grep -qF '@agent_tab' ||
   tmux show -gv window-status-current-format 2>/dev/null | grep -qF '@agent_tab' ||
   warn 'the window formats have no #{E:@agent_tab}, so the tabs show no marks'
@@ -124,18 +129,22 @@ case "$how" in
       esac ;;
   *) command -v "$how" >/dev/null 2>&1 || fail "@agents_notify runs $how, which isn't there" ;;
 esac
+for w in $(tmux show -gv @agents_notify_on 2>/dev/null); do
+  case "$w" in input|done) ;; *) warn "@agents_notify_on has $w, which never notifies: only input and done do" ;; esac
+done
 
 # Agents running in tmux. One that reports nothing was most likely started
 # before its hooks went in. Its process sits anywhere under the pane (a
 # wrapper, a shell), and Claude names its process by its version, so this
-# goes by each process's command line.
+# goes by each process's command line: a node script's (Gemini, npm's Codex)
+# is its script's name, less .js.
 n="$(tmux list-panes -a -f '#{@agent_state}' -F . 2>/dev/null | wc -l | tr -d ' ')"
 ok "$n agent(s) reporting"
 tmux list-panes -a -f '#{==:#{@agent_state},}' -F '#{pane_id} #{pane_pid}' 2>/dev/null |
   while read -r id root; do
     ps -A -o pid=,ppid=,args= | awk -v root="$root" -v names="^($(harnesses | paste -sd'|' -))\$" '
       { kid[$2] = kid[$2] " " $1; a = $3; if (a ~ /(^|\/)node$/) a = $4
-        sub(/.*\//, "", a); cmd[$1] = a }
+        sub(/.*\//, "", a); sub(/\.js$/, "", a); cmd[$1] = a }
       END { q[0] = root; n = 1
         for (i = 0; i < n; i++) {
           if (cmd[q[i]] ~ names) { print cmd[q[i]]; exit }
