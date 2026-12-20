@@ -25,6 +25,8 @@ A colour is `colourN` (0 to 255), `#rrggbb`, or one of the 16 names (`red`, `bri
 
 `set -g @agents_group on` starts the panel grouped by tmux session (`g` toggles it).
 
+`set -g @agents_hide_idle on` leaves idle agents out of the panel's list (`i` toggles it). They still count in the summary and the group headings, a group with nothing else goes, and `agents --rows` still lists them all.
+
 `prefix + a` opens the popup over the whole client. `set -g @agents_popup_width 90%` and `set -g @agents_popup_height 85%` give it another size: anything `display-popup -w`/`-h` takes, cells or a percentage. Like the [keys](faq.md), set these before the `source-file` line: they are read once, when the key is bound.
 
 ## Notifications

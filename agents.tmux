@@ -67,14 +67,18 @@ if -F '#{m/r:^[0-9]+$,#{@agent_c_border}}'  { set -gF @agent_c_border  'colour#{
 # g in the panel toggles it.
 set -goq @agents_group off
 
+# The panel leaves idle agents out of its list when this is on (they still
+# count in its summary); i in the panel toggles it.
+set -goq @agents_hide_idle off
+
 # Folders whose subfolders the panel's c offers as places to start an agent,
 # space-separated (~ works), beside the ones the running agents are in.
 set -goq @agents_roots ""
 
 # The panel's own keys move with @agents_panel_key_<action>: approve (y),
-# message (m), rename (n), interrupt (x), kill (d), new (c), group (g),
-# preview (p), close (q), reload (r), down (j), up (k). Empty unbinds one;
-# ↵, esc and the arrows stay.
+# always (Y), deny (N), message (m), interrupt (s), rename (n), kill (x),
+# new (c), group (g), idle (i), preview (p), diff (d), close (q), reload (r),
+# down (j), up (k). Empty unbinds one; ↵, esc and the arrows stay.
 
 # What the panel's c offers to start: one @agents_launch_<name> per command,
 # typed into the new window's shell; its harness is the first word naming
