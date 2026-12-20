@@ -31,7 +31,7 @@
 # (outside tmux, a new one). AGENT names a profile, else is a command of its
 # own; without --agent it takes the default profile. The command is typed into
 # the window's shell, with the prompt as its last argument, after the flag its
-# harness's adapter names (copilot's -i, else --).
+# harness's adapter names (copilot's and gemini's -i, else --).
 #
 # The window is named after the directory; a new session is too, with -2,
 # -3... when that is taken.

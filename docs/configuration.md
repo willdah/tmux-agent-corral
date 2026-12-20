@@ -29,6 +29,14 @@ A colour is `colourN` (0 to 255), `#rrggbb`, or one of the 16 names (`red`, `bri
 
 `prefix + a` opens the popup over the whole client. `set -g @agents_popup_width 90%` and `set -g @agents_popup_height 85%` give it another size: anything `display-popup -w`/`-h` takes, cells or a percentage. Like the [keys](faq.md), set these before the `source-file` line: they are read once, when the key is bound.
 
+## Docked panel
+
+`set -g @agents_dock_width 80` docks the panel 80 cells wide (default 64): a number of cells, not a percentage. Set it any time; the next dock takes it. The panel follows only into windows at least twice its width, so 160 columns at 80; once you drag it wider or narrower, it keeps the width you gave it.
+
+## Status line click
+
+With `set -g mouse on` and tmux 3.4 or newer, a click on the marks of `@agents_status` or `@agents_status_count` opens the panel popup, at the [popup's size](#panel). Both formats mark their text as a status range named `agents` (`#[range=user|agents]`), and `agents.tmux` binds `MouseDown1Status` to open the popup when `#{mouse_status_range}` is `agents`, and else do what tmux did before (select or switch to the window you clicked). It does this only when `MouseDown1Status` still has tmux's own binding: one of yours is left as it is; to add the click to it, test `#{==:#{mouse_status_range},agents}` the same way. On tmux 3.3 the marks show as before and a click on them does nothing new.
+
 ## Notifications
 
 `@agents_notify` says how you hear that an agent needs you or finished while no client is looking at its pane:
@@ -36,11 +44,27 @@ A colour is `colourN` (0 to 255), `#rrggbb`, or one of the 16 names (`red`, `bri
 - `tmux` (default): a message in every client looking elsewhere
 - `os`: a desktop notification, through `osascript` or `notify-send`
 - `off`
-- a command of your own, run with the message (`▲ Fix login needs you`) as its one argument
+- a command of your own, run with the message (`▲ Fix login needs you`) and the agent's pane id (`%12`) as its two arguments
+
+`@agents_notify_on` says which of the two tell you: `input` (needs you) and `done` (finished), the default `"input done"`. `input` alone keeps quiet when an agent finishes a turn; empty tells you of neither, as `off` does.
+
+```tmux
+set -g @agents_notify    ~/bin/agents-notify
+set -g @agents_notify_on input
+```
+
+The pane id lets your command act on the agent. `~/.config/tmux/agents/src/agents --jump PANE follow` (your plugin path) jumps there as `prefix + N` does: it switches tmux's most recently used client to the pane, takes a docked panel along, and dims a finished agent; it works from outside tmux. A macOS sketch with [terminal-notifier](https://github.com/julienXX/terminal-notifier), whose click runs that jump (a sketch: the plugin's tests don't run terminal-notifier). The click may not get your `PATH`, which `agents` needs to find `tmux`, so the script passes it along:
+
+```sh
+#!/bin/sh
+# ~/bin/agents-notify MESSAGE PANE
+exec terminal-notifier -title agents -message "$1" \
+  -execute "PATH='$PATH' '$HOME/.config/tmux/agents/src/agents' --jump '$2' follow"
+```
 
 ## Launch profiles
 
-What `c` offers to start is a list of profiles, one option each: `@agents_launch_<name>` holds a command, typed into the new window's shell as you'd type it. `claude`, `copilot` and `pi` are there by default; add your own, wrappers included:
+What `c` offers to start is a list of profiles, one option each: `@agents_launch_<name>` holds a command, typed into the new window's shell as you'd type it. `claude`, `copilot`, `pi`, `codex` and `gemini` are there by default; add your own, wrappers included:
 
 ```tmux
 set -g @agents_launch_yolo    "claude --dangerously-skip-permissions"
@@ -49,7 +73,7 @@ set -g @agents_launch_default hr   # listed first, and what agents-new takes wit
 set -g @agents_launch_pi      ""   # empty hides one
 ```
 
-A profile's harness is the first word of its command, before any flag, that names one (`headroom wrap claude` is Claude; so is `claude --model opus`, whose flags and arguments never count), which decides how its first prompt is passed (`-i` for Copilot, else `--`). A command of no known harness still starts, with `-- PROMPT` after it. The list shows only profiles whose first word is on PATH, the default first, then the rest of its harness's, then the other harnesses', then those of none. Without `@agents_launch_default`, `claude` leads.
+A profile's harness is the first word of its command, before any flag, that names one (`headroom wrap claude` is Claude; so is `claude --model opus`, whose flags and arguments never count), which decides how its first prompt is passed (`-i` for Copilot and Gemini, else `--`). A command of no known harness still starts, with `-- PROMPT` after it. The list shows only profiles whose first word is on PATH, the default first, then the rest of its harness's, then the other harnesses', then those of none. Without `@agents_launch_default`, `claude` leads.
 
 ## tmux hooks
 

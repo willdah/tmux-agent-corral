@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# harnesses/codex/install [--remove|--check] [hooks.json]
+#
+# Merges Codex CLI's lifecycle hooks into $CODEX_HOME/hooks.json (default
+# ~/.codex/hooks.json); see src/hooks-json for how, and for --remove and
+# --check. config.toml, and a notify you set there, are never touched: Codex
+# runs a hook only once you have trusted it (/hooks in Codex), and keeps that
+# trust in config.toml, so --check also says which of ours are not trusted yet.
+set -euo pipefail
+
+# The hooks we install: event, matcher (- for every one), state. Codex caps
+# Interrupt's and SessionEnd's timeout at 3 seconds, so all get 3.
+EVENTS='SessionStart      startup|resume|clear idle
+UserPromptSubmit  -                    running
+PostToolUse       -                    running
+PermissionRequest -                    input
+Stop              -                    done
+Interrupt         -                    idle
+SessionEnd        -                    clear'
+
+f="${CODEX_HOME:-$HOME/.codex}/hooks.json"
+[ "${1:-}" = --check ] && [ -n "${2:-}" ] && f="$2"
+src="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/../../src" && pwd)"
+case "${1:-}" in
+  --remove) exec "$src/hooks-json" codex "$f" 3 "$EVENTS" "$@" ;;
+  --check) ;;
+  *) "$src/hooks-json" codex "$f" 3 "$EVENTS" "$@"
+     printf '\033[1;33mnote\033[0m Codex runs them only once trusted: review them with /hooks in Codex\n' >&2
+     exit 0 ;;
+esac
+
+"$src/hooks-json" codex "$f" 3 "$EVENTS" --check "$f" || exit 1
+conf="$(dirname "$f")/config.toml"
+if [ -f "$conf" ] && awk '/^\[/ { s = ($0 == "[features]") }
+     s && /^(codex_)?hooks *= *false/ { off = 1 } END { exit !off }' "$conf"; then
+  echo "fail hooks are off in $conf ([features] hooks = false)"; exit 1
+fi
+# Codex keys each hook's trust by file, event, group and handler:
+# [hooks.state."<file>:<snake_case_event>:<group>:<handler>"] trusted_hash = ...
+untrusted=''
+while read -r e g i; do
+  key="$f:$(sed 's/\([a-z]\)\([A-Z]\)/\1_\2/g' <<<"$e" | tr '[:upper:]' '[:lower:]'):$g:$i"
+  [ -f "$conf" ] && awk -v h="[hooks.state.\"$key\"]" '$0 == h { s = 1; next } /^\[/ { s = 0 }
+      s && /^trusted_hash *=/ { t = 1 } END { exit !t }' "$conf" || untrusted+=" $e"
+done < <(jq -r '.hooks // {} | to_entries[] | .key as $e | .value | to_entries[] | .key as $g
+                | .value.hooks // [] | to_entries[] | select((.value.command // "") | test("agent-state"))
+                | "\($e) \($g) \(.key)"' "$f" 2>/dev/null)
+if [ -n "$untrusted" ]; then echo "warn Codex hasn't trusted the hooks for$untrusted yet, so it won't run them; review and trust them with /hooks in Codex"
+else echo "ok Codex trusts the hooks"; fi
