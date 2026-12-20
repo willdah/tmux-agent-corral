@@ -51,4 +51,4 @@ agents --rows | awk -F'\t' '$4 == "input" { print $3 }'   # every pane waiting o
 
 ## Housekeeping
 
-`agent-state seen PANE` dims a finished agent to idle (the focus hook and the panel's jump call it), and `agent-state sweep` clears every pane whose agent died without saying so, and marks idle a working Claude whose screen has not changed for 30s (the panel runs it on open and every 10s).
+`agent-state seen PANE` dims a finished agent to idle (the focus hook and the panel's jump call it), and `agent-state sweep` clears every pane whose agent died without saying so, marks idle a working Claude whose screen has not changed for 30s, and marks working a waiting Claude whose dialog has changed (answered in its own pane). The panel runs it on open and every 10s; the focus hook runs `agent-state sweep 10`, which does nothing when a sweep ran less than 10s ago.

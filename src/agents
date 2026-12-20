@@ -638,8 +638,9 @@ slash() {
 # m and n turn fzf's own input line into a field for the selected agent, so
 # the panel never leaves the screen. fzf runs key for each step ($AGENTS_* set
 # by panel):
-#   key m|n PANE            open the field, on an agent's row only; n also
-#                           on a group heading, to rename its session
+#   key m|n PANE [SHOWN]    open the field, on an agent's row only; n also
+#                           on a group heading, to rename its session. m
+#                           refuses an agent waiting on you, in the footer
 #   key message|rename SHOWN  the field's label, naming the agent, cut for the dock
 #   key d PANE              ask, in the input field, before removing an agent's pane
 #   key kill SHOWN          its amber label, naming the agent, cut for the dock
@@ -678,6 +679,7 @@ key() {
                           printf ' %s · %s ' "$1" "$n"
                           return ;;
     'enter: message · '*) if [ -z "$FZF_QUERY" ]; then :
+                          elif waiting "$2"; then did="${AMBER}✗${R} not sent: $TEXT$3$R is waiting on you; answer it first"
                           elif message "$2" "$FZF_QUERY" 2>/dev/null; then did="${GREEN}✓${R} sent to $TEXT$3"
                           else did="${AMBER}✗${R} not sent: $TEXT$3$R is gone"; fi ;;
     'enter: rename · '*) local out
@@ -839,7 +841,7 @@ panel() {
     if [ "$gk" -gt "$g" ]; then newline; [ "$gk" = 3 ] && addhint / filter; g=$gk; fi
     case "$a" in
       approve)   binds+=(--bind="${k[1]}:execute-silent($self --approve {1})+track-current+reload-sync($self --list0)") ;;
-      message)   binds+=(--bind="${k[1]}:transform($self --key m {1})") ;;
+      message)   binds+=(--bind="${k[1]}:transform($self --key m {1} {3})") ;;
       rename)    binds+=(--bind="${k[1]}:transform($self --key n {1})") ;;
       interrupt) binds+=(--bind="${k[1]}:execute-silent($self --interrupt {1})") ;;
       kill)      binds+=(--bind="${k[1]}:transform($self --key d {1})") ;;

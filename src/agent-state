@@ -23,8 +23,9 @@
 #   @agent_note_auto
 #                 set when that note came from a hook: it goes as the pane
 #                 leaves input. A note from `note` stays until changed
-#   @agent_screen sweep's record of a working Claude's screen: a hash and
-#                 when it was first seen
+#   @agent_screen sweep's record of a working Claude's screen, or a waiting
+#                 one's dialog and pane size: a hash and when it was first seen
+#   @agents_swept a global one: when sweep last ran
 #
 # Every change signals the tmux wait-for channel `agents`, which an open
 # panel waits on to refresh at once. `input` and `done` also tell you, unless
@@ -50,13 +51,18 @@
 #   seen    a finished agent in PANE has been looked at: done becomes idle,
 #           @agent_since and the rest stay. The focus hook and the panel's
 #           jump call this
-#   sweep   clears every pane whose agent is gone without a word (a crash or
+#   sweep [SECONDS]
+#           clears every pane whose agent is gone without a word (a crash or
 #           kill -9 skips SessionEnd): the pane is back at a bare shell with
 #           nothing running under it. And marks idle a working Claude whose
 #           screen has not changed for 30s: an Escape in its pane fires no
 #           hook, and its working screen always moves (the timer ticks, even
-#           through a silent tool call). The panel runs this on open and
-#           every 10s
+#           through a silent tool call). And marks running a waiting Claude
+#           whose dialog has changed since the first sweep that saw it: an
+#           answer in its own pane fires no hook until the tool is done (and
+#           a denial none at all; the 30s rule then idles it). The panel runs
+#           this on open and every 10s; the focus hook runs it with SECONDS
+#           10, which does nothing when a sweep ran less than 10s ago
 
 command -v tmux >/dev/null 2>&1 || exit 0
 here() { cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd; }
@@ -84,13 +90,29 @@ case "${1:-}" in
     ;;
   sweep)
     now="$(date +%s)"
-    tmux list-panes -a -f '#{@agent_state}' -F '#{pane_id} #{pane_current_command} #{pane_pid} #{@agent}:#{@agent_state} #{@agent_screen}' 2>/dev/null |
-      while read -r id cmd ppid st hash since; do
+    # The focus hook asks for one at most every SECONDS; the panel's always run.
+    if [ -n "${2:-}" ]; then
+      last="$(tmux show -gv @agents_swept 2>/dev/null)"
+      [ $(( now - ${last:-0} )) -ge "$2" ] 2>/dev/null || exit 0
+    fi
+    tmux set -g @agents_swept "$now" 2>/dev/null
+    tmux list-panes -a -f '#{@agent_state}' -F '#{pane_id} #{pane_current_command} #{pane_pid} #{@agent}:#{@agent_state} #{pane_width}x#{pane_height} #{@agent_screen}' 2>/dev/null |
+      while read -r id cmd ppid st sz hash since; do
         if stale "$cmd" "$ppid"; then TMUX_PANE="$id" "$0" clear </dev/null; continue; fi
-        [ "$st" = claude:running ] || continue
-        h="$(tmux capture-pane -p -t "$id" 2>/dev/null | cksum)"; h="${h%% *}"
-        if [ "$h" != "$hash" ]; then tmux set -p -t "$id" @agent_screen "$h $now" 2>/dev/null
-        elif [ $(( now - ${since:-$now} )) -ge 30 ]; then TMUX_PANE="$id" "$0" idle claude </dev/null; fi
+        case "$st" in
+          claude:running)
+            h="$(tmux capture-pane -p -t "$id" 2>/dev/null | cksum)"; h="${h%% *}"
+            if [ "$h" != "$hash" ]; then tmux set -p -t "$id" @agent_screen "$h $now" 2>/dev/null
+            elif [ $(( now - ${since:-$now} )) -ge 30 ]; then TMUX_PANE="$id" "$0" idle claude </dev/null; fi ;;
+          claude:input)
+            # Only the dialog, below the last rule: the transcript above it blinks.
+            h="$(tmux capture-pane -p -t "$id" 2>/dev/null | awk '/^─/ { s = "" } { s = s $0 "\n" } END { printf "%s", s }' | cksum)"
+            h="${h%% *}@$sz"
+            if [ -z "$hash" ] || [ "${hash%@*}" = - ]; then tmux set -p -t "$id" @agent_screen "$h $now" 2>/dev/null
+            # A resized pane redraws: look again on the next sweep, once it has.
+            elif [ "${hash#*@}" != "$sz" ]; then tmux set -p -t "$id" @agent_screen "-@$sz $now" 2>/dev/null
+            elif [ "$h" != "$hash" ]; then TMUX_PANE="$id" "$0" running claude </dev/null; fi ;;
+        esac
       done
     exit 0
     ;;

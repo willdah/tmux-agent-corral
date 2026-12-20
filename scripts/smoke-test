@@ -91,6 +91,33 @@ t set -p -t "$a" @agent_screen "$(scr "$a") $(( $(date +%s) - 31 ))"
 [ "$(t display -p -t "$a" '#{@agent_state}')" = running ] || fail "sweep idled a still copilot"
 TMUX_PANE=$a "$here/src/agent-state" idle </dev/null; TMUX_PANE=$a "$here/src/agent-state" running </dev/null
 [ -z "$(t display -p -t "$a" '#{@agent_screen}')" ] || fail "a state change kept @agent_screen"
+# A waiting Claude whose dialog (below the last rule) changes was answered in
+# its pane: it reads running. Above the rule, or a resize, is no answer. The
+# fake dialog draws one change per Enter.
+cat >"$tmp/dialog.awk" <<'AWK'
+BEGIN { printf "a\n─\nb\n"; fflush(); getline x; printf "\033[1;1Hz"; fflush()
+        getline x; printf "\033[3;1Hc"; fflush(); while ((getline x) > 0) ; }
+AWK
+dg="$(t new-window -d -P -F '#{pane_id}' -t side: "awk -f '$tmp/dialog.awk'")"
+for _ in $(seq 30); do t capture-pane -p -t "$dg" | grep -q '^b' && break; sleep 0.1; done
+TMUX_PANE=$dg "$here/src/agent-state" input </dev/null
+"$here/src/agent-state" sweep
+rec="$(t display -p -t "$dg" '#{@agent_screen}')"
+case "$rec" in [0-9]*@[0-9]*x[0-9]*' '[0-9]*) ;; *) fail "sweep did not record the dialog: $rec" ;; esac
+t send-keys -t "$dg" Enter; sleep 0.3
+"$here/src/agent-state" sweep
+[ "$(t display -p -t "$dg" '#{@agent_state}')" = input ] || fail "a change above the dialog read as an answer"
+t set -p -t "$dg" @agent_screen "${rec%@*}@1x1 0"
+"$here/src/agent-state" sweep
+case "$(t display -p -t "$dg" '#{@agent_state} #{@agent_screen}')" in 'input -@'*) ;; *) fail "a resize read as an answer: $(t display -p -t "$dg" '#{@agent_state} #{@agent_screen}')" ;; esac
+"$here/src/agent-state" sweep
+x="$(t display -p -t "$dg" '#{@agent_screen}')"; [ "${x% *}" = "${rec% *}" ] || fail "sweep did not look again after a resize"
+"$here/src/agent-state" sweep
+[ "$(t display -p -t "$dg" '#{@agent_state}')" = input ] || fail "a still dialog read as an answer"
+t send-keys -t "$dg" Enter; sleep 0.3
+"$here/src/agent-state" sweep
+[ "$(t display -p -t "$dg" '#{@agent_state} #{@agent}')" = 'running claude' ] || fail "an answered dialog stayed waiting: $(t display -p -t "$dg" '#{@agent_state} #{@agent}')"
+t kill-pane -t "$dg"
 # --rows: nine tab-separated fields per agent, rank and since leading.
 r="$("$here/src/agents" --rows | grep "	$b	")"
 [ "$(printf '%s' "$r" | awk -F'\t' '{print NF, $1, $2, $3, $4, $5, $6, $7, $8, "<" $9 ">"}')" = "9 0 $since $b input claude smokeproj work work <>" ] || fail "rows record: $r"
@@ -232,6 +259,8 @@ t kill-pane -t "$wm"
 # m refuses an agent waiting on you: typed into its question, it would answer it.
 wq="$(t new-window -d -P -F '#{pane_id}' -t side: cat)"; TMUX_PANE=$wq "$here/src/agent-state" input </dev/null
 k ' filter ' '' m "$wq" | grep -q 'waiting on you' || fail "m opened on a waiting agent"
+# It may start waiting while you type: ↵ checks again.
+k ' message · q ' 1 enter "$wq" q | grep -q 'not sent: .*q.* is waiting on you' || fail "message sent to a waiting agent"
 t kill-pane -t "$wq"
 # n on a heading renames its tmux session; it can't go nameless or take a name in use.
 t new-session -d -s tmp 'sleep 600'
@@ -539,7 +568,7 @@ t set -gu @agents_panel_key_preview \; set -gu @agents_panel_key_kill \; set -gu
 # switch-client needs a client, so attach a control-mode one. Its hooks would
 # call the installed copy, so drop them until the end: the jump calls follow
 # itself.
-t set-hook -gu 'session-window-changed[40]' \; set-hook -gu 'client-session-changed[40]'
+t set-hook -gu 'session-window-changed[40]' \; set-hook -gu 'client-session-changed[40]' \; set-hook -gu 'pane-focus-in[42]'
 { echo 'refresh-client -C 160x40'; sleep 30; } | t -C attach -t work:1 >/dev/null & cc=$!
 for _ in $(seq 50); do t list-clients | grep -q . && break; sleep 0.1; done
 "$here/src/agents-dock" toggle "$w1"; p="$(t show -gv @agents_dock)"
@@ -612,6 +641,17 @@ t set -pu -t "$cur" @agent_state \; set -pu -t "$cur" @agent_since
 # seen leaves a waiting agent, and a gone pane, alone.
 "$here/src/agent-state" seen "$b" && [ "$(t display -p -t "$b" '#{@agent_state}')" = input ] || fail "seen touched a waiting agent"
 "$here/src/agent-state" seen %999 || fail "seen on a gone pane failed"
+# Focus sweeps too, with no panel open, but not again within 10s of a sweep.
+hook="$(t show-hooks -g 'pane-focus-in[42]' | sed 's/^[^ ]* //')"
+hook="${hook//\~\/.config\/tmux\/agents/$here}"; hook="${hook//"$HOME"\/.config\/tmux\/agents/$here}"   # tmux may expand ~
+TMUX_PANE=$shell "$here/src/agent-state" running </dev/null
+t set -g @agents_swept "$(( $(date +%s) - 5 ))"
+t run-shell -C "$hook"; sleep 0.5
+[ -n "$(t display -p -t "$shell" '#{@agent_state}')" ] || fail "the focus sweep ran within 10s of another"
+t set -g @agents_swept "$(( $(date +%s) - 11 ))"
+t run-shell -C "$hook"
+for _ in $(seq 20); do [ -z "$(t display -p -t "$shell" '#{@agent_state}')" ] && break; sleep 0.1; done
+[ -z "$(t display -p -t "$shell" '#{@agent_state}')" ] || fail "focus did not sweep a dead agent"
 
 # x: a working Copilot gets C-c once and reads idle, so a second x is refused
 # (another C-c would quit it); any other agent gets Escape, and reads idle too.
@@ -630,6 +670,11 @@ t capture-pane -p -t "$ec" | grep -qF '^[' || fail "x sent no Escape"
 [ "$(t display -p -t "$ec" '#{@agent_state} #{@agent}')" = 'idle claude' ] || fail "claude not idle after x"
 "$here/src/agents" --interrupt "$ec"; sleep 0.3
 [ "$(t capture-pane -p -t "$ec" | grep -o '\^\[' | wc -l | tr -d ' ')" = 1 ] || fail "x sent a second Escape to an idle agent"
+# y: one Enter, and the agent reads working at once: its next hook comes only
+# once the approved tool is done.
+TMUX_PANE=$ec "$here/src/agent-state" input pi </dev/null
+"$here/src/agents" --approve "$ec"
+[ "$(t display -p -t "$ec" '#{@agent_state} #{@agent}')" = 'running pi' ] || fail "approve left the agent waiting: $(t display -p -t "$ec" '#{@agent_state} #{@agent}')"
 for q in $cp $ec; do t kill-pane -t "$q"; done
 grep -q sessionStart "$here/harnesses/copilot/hooks.json" && fail "copilot sessionStart hook is back: it fires after the first prompt"
 
@@ -685,7 +730,7 @@ t kill-pane -t "$pc"
 # notify: input and done call the notifier with the agent's name, unless a
 # client is looking at that pane; running and idle never do; off is quiet.
 nf="$tmp/notes"; printf '#!/bin/sh\necho "$1" >>"%s"\n' "$nf" >"$tmp/notify"; chmod +x "$tmp/notify"
-t set -g @agents_notify "$tmp/notify"
+t set -g @agents_notify "$tmp/notify" \; set-hook -gu 'pane-focus-in[42]'   # it would sweep with the installed copy
 { echo 'refresh-client -C 160x40'; sleep 30; } | t -C attach -t work:1 >/dev/null & nc=$!
 for _ in $(seq 50); do t list-clients | grep -q . && break; sleep 0.1; done
 t select-pane -t "$a"

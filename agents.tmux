@@ -38,6 +38,9 @@ set-hook -g client-session-changed[40] 'if -F "#{@agents_dock}" "run-shell \"~/.
 # focus events.
 set -g focus-events on
 set-hook -g pane-focus-in[40] 'if -F "#{==:#{@agent_state},done}" "run-shell -b \"~/.config/tmux/agents/src/agent-state seen #{pane_id}\""'
+# With no panel open, moving around sweeps away the marks of agents that died
+# without a word, at most every 10s. Window and session switches fire this too.
+set-hook -g pane-focus-in[42] 'run-shell -b "~/.config/tmux/agents/src/agent-state sweep 10"'
 
 # The docked panel's title shows whether it has focus; these tell it to look.
 set-hook -g pane-focus-in[41]  'if -F "#{@agents_dock}" "run-shell -b \"~/.config/tmux/agents/src/agents --ping\""'

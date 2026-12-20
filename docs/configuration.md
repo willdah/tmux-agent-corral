@@ -51,4 +51,4 @@ A profile's harness is the first word of its command, before any flag, that name
 
 ## tmux hooks
 
-The hooks are registered at index `[40]` (`session-window-changed`, `client-session-changed`, `pane-focus-in`), so they sit alongside your own. `agents.tmux` also turns on `focus-events`.
+The hooks are registered at index `[40]` (`session-window-changed`, `client-session-changed`, `pane-focus-in`) and up (`pane-focus-in[41]` and `[42]`, `pane-focus-out[40]`), so they sit alongside your own. `agents.tmux` also turns on `focus-events`.
