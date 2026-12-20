@@ -383,7 +383,7 @@ list() {
       local k s=s; k="$(keymap | awk '$1 == "idle" { print $2 }')"
       [ "$nidle" -gt 1 ] || s=''
       printf -- '-\t%s  %s idle agent%s hidden%s%s\n' "$DIM" "$nidle" "$s" "${k:+; $k shows them}" "$R"
-    else printf -- '-\t%s  no agents yet. Start claude, copilot or pi in any pane.%s\n' "$DIM" "$R"; fi
+    else printf -- '-\t%s  no agents yet. Start claude, copilot, pi, codex or gemini in any pane.%s\n' "$DIM" "$R"; fi
     return
   fi
 

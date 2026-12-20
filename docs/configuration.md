@@ -64,7 +64,7 @@ exec terminal-notifier -title agents -message "$1" \
 
 ## Launch profiles
 
-What `c` offers to start is a list of profiles, one option each: `@agents_launch_<name>` holds a command, typed into the new window's shell as you'd type it. `claude`, `copilot` and `pi` are there by default; add your own, wrappers included:
+What `c` offers to start is a list of profiles, one option each: `@agents_launch_<name>` holds a command, typed into the new window's shell as you'd type it. `claude`, `copilot`, `pi`, `codex` and `gemini` are there by default; add your own, wrappers included:
 
 ```tmux
 set -g @agents_launch_yolo    "claude --dangerously-skip-permissions"
@@ -73,7 +73,7 @@ set -g @agents_launch_default hr   # listed first, and what agents-new takes wit
 set -g @agents_launch_pi      ""   # empty hides one
 ```
 
-A profile's harness is the first word of its command, before any flag, that names one (`headroom wrap claude` is Claude; so is `claude --model opus`, whose flags and arguments never count), which decides how its first prompt is passed (`-i` for Copilot, else `--`). A command of no known harness still starts, with `-- PROMPT` after it. The list shows only profiles whose first word is on PATH, the default first, then the rest of its harness's, then the other harnesses', then those of none. Without `@agents_launch_default`, `claude` leads.
+A profile's harness is the first word of its command, before any flag, that names one (`headroom wrap claude` is Claude; so is `claude --model opus`, whose flags and arguments never count), which decides how its first prompt is passed (`-i` for Copilot and Gemini, else `--`). A command of no known harness still starts, with `-- PROMPT` after it. The list shows only profiles whose first word is on PATH, the default first, then the rest of its harness's, then the other harnesses', then those of none. Without `@agents_launch_default`, `claude` leads.
 
 ## tmux hooks
 
