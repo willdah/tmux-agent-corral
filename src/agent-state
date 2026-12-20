@@ -112,19 +112,21 @@ case "${1:-}" in
     [ -n "$states" ] || states=' input done'
     if [ -n "$limit" ]; then
       case "$limit" in ''|*[!0-9]*) exit 1 ;; esac
-      # The deadline wakes the loop through the channel it waits on. The
-      # timer keeps none of our fds, or a caller reading our output would
-      # wait for it too.
       until=$(( $(date +%s) + limit ))
-      (sleep "$limit"; tmux wait-for -S agents) >/dev/null 2>&1 </dev/null & timer=$!
-      trap 'kill $timer 2>/dev/null' EXIT
     fi
     while :; do
       state_of "$p" || exit 1
       case "$states " in *" ${s:-clear} "*) exit 0 ;; esac
       [ -n "$s" ] || exit 1   # no agent there (any more)
       [ -n "$limit" ] && [ "$(date +%s)" -ge "$until" ] && exit 1
-      tmux wait-for agents 2>/dev/null || exit 1
+      # A signal sent between the read above and this wait goes only to a
+      # waiter already on the channel (an open panel's), so each wait is cut
+      # off after a second and the state read again. Neither keeps our fds,
+      # or a caller reading our output would wait for them too.
+      tmux wait-for agents >/dev/null 2>&1 </dev/null & w=$!
+      (sleep 1; kill "$w") >/dev/null 2>&1 </dev/null & k=$!
+      wait "$w" 2>/dev/null || true
+      kill "$k" 2>/dev/null || true
     done
     ;;
   prompt)
