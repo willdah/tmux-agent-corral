@@ -79,7 +79,8 @@ case "$(t display -p -t "$a" '#{@agent_screen}')" in "$(scr "$a") "[0-9]*) ;; *)
 t set -p -t "$a" @agent_screen "1 $(( $(date +%s) - 31 ))"
 "$here/src/agent-state" sweep
 [ "$(t display -p -t "$a" '#{@agent_state}')" = running ] || fail "a moving screen went idle"
-t set -p -t "$a" @agent_screen "$(scr "$a") $(( $(date +%s) - 29 ))"
+# 20, not 29: a slow runner can take a second to start the sweep, and the clock ticks to 30.
+t set -p -t "$a" @agent_screen "$(scr "$a") $(( $(date +%s) - 20 ))"
 "$here/src/agent-state" sweep
 [ "$(t display -p -t "$a" '#{@agent_state}')" = running ] || fail "a still screen went idle before 30s"
 t set -p -t "$a" @agent_screen "$(scr "$a") $(( $(date +%s) - 31 ))"
@@ -574,7 +575,8 @@ wave() { t capture-pane -p -t "$p" | grep "$1 " | perl -CS -ne 'print $1 if /([\
 # sort -u bytewise: macOS's collation takes the braille cells for equal.
 kinds() { printf '%s\n' "$@" | LC_ALL=C sort -u | wc -l | tr -d ' '; }
 top="$(line)" seen=()
-for _ in $(seq 7); do t send-keys -t "$p" j; sleep 0.15; seen+=("$(wave agent1)"); done
+# 0.3s apart: a busy runner can hold frames for a second, so 7 samples in 1s all matched.
+for _ in $(seq 7); do t send-keys -t "$p" j; sleep 0.3; seen+=("$(wave agent1)"); done
 sleep 0.3
 [ "$(line)" = $(( top + 7 )) ] || fail "7 js moved the cursor $(( $(line) - top )) rows"
 [ "$(kinds "${seen[@]}")" -gt 1 ] || fail "the working rows froze while moving: ${seen[*]}"
