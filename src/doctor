@@ -129,6 +129,9 @@ case "$how" in
       esac ;;
   *) command -v "$how" >/dev/null 2>&1 || fail "@agents_notify runs $how, which isn't there" ;;
 esac
+for w in $(tmux show -gv @agents_notify_on 2>/dev/null); do
+  case "$w" in input|done) ;; *) warn "@agents_notify_on has $w, which never notifies: only input and done do" ;; esac
+done
 
 # Agents running in tmux. One that reports nothing was most likely started
 # before its hooks went in. Its process sits anywhere under the pane (a
