@@ -378,6 +378,23 @@ alive() { t list-panes -a -F '#{pane_id}' | grep -qx "$1"; }
 kp="$(t new-window -d -P -F '#{pane_id}' -t side: 'sleep 600')"
 [ "$(k ' remove · sleeper ' '' esc)" = change-footer:keys ] && alive "$kp" || fail "esc on kill closed the panel or the pane"
 [ "$(k ' remove · sleeper ' n enter "$kp" sleeper)" = change-footer:keys ] && alive "$kp" || fail "a typed n removed the pane"
+# Both remove questions take one key, on fzf's change event: y or Y answers
+# as ↵ does, n or N as esc does (posted back, and taken only while the question
+# is open), any other key is wiped. The empty query the question opens with,
+# and keys typed in the filter or another field, do nothing.
+for q in ' remove · sleeper ' $' \e[33mremove worktree · repo-wt\e[0m '; do
+  for an in y Y; do k "$q" "$an" change | grep -q "^change-query()+execute-silent.*--key answer enter'" || fail "$an did not answer yes in $q"; done
+  for an in n N; do k "$q" "$an" change | grep -q "^change-query()+execute-silent.*--key answer esc'" || fail "$an did not answer no in $q"; done
+  for an in enter esc; do [ "$(k "$q" '' answer "$an")" = "trigger($an)" ] || fail "answer $an not taken in $q"; done
+  [ -z "$(FZF_PROMPT='⌕ ' k "$q" '' answer enter)" ] || fail "an answer to a closed question was taken"
+  for an in z yes ' '; do [ "$(k "$q" "$an" change)" = 'change-query()' ] || fail "'$an' not wiped in $q"; done
+  [ -z "$(k "$q" '' change)" ] || fail "the opening's empty query answered $q"
+  [ -z "$(FZF_PROMPT='⌕ ' k "$q" y change)" ] || fail "a late label answered $q"
+done
+for q in ' filter ' ' message · X ' ' rename · X '; do
+  for an in y n; do [ -z "$(k "$q" "$an" change)" ] || fail "$an typed in $q answered something"; done
+done
+alive "$kp" || fail "a typed key removed the pane"
 # A field's label lands in the background, so it can land after the field has
 # closed: with the filter's prompt back, ↵ jumps whatever the label says.
 lp="$(t new-window -d -P -F '#{pane_id}' -t side: 'sleep 600')"
@@ -412,7 +429,8 @@ kw ' remove · sleeper ' '' enter "$p1" sleeper | grep -q 'removed .*sleeper' &&
 AGENTS_W=ask-w FZF_PROMPT='⌕ ' AGENTS_STATE="$kt/st" "$here/src/agents" --tick | grep -q ask-w || fail "tick did not ask"
 [ -z "$(AGENTS_W=ask-w FZF_PROMPT='⌕ ' AGENTS_STATE="$kt/st" "$here/src/agents" --tick | grep ask-w)" ] || fail "tick asked twice"
 NO_COLOR=1 kw ' filter ' '' wt | grep -q ' remove worktree · repo-wt ' || fail "worktree label"
-kw ' filter ' '' remove | grep -q 'removed .*sleeper.*remove.*keep' || fail "worktree footer"
+wf="$(kw ' filter ' '' remove | sed $'s/\e\\[[0-9;]*m//g')"
+[ "$wf" = '✓ removed sleeper  y ↵ remove  n esc keep' ] || fail "worktree footer: $wf"
 kw ' remove worktree · repo-wt ' '' enter | grep -q 'removed .*repo-wt' && [ ! -e "$wt" ] || fail "worktree not removed"
 git -C "$kt/repo" branch --list wt | grep -q wt || fail "removing the worktree took its branch"
 [ "$(kw ' remove worktree · repo-wt ' '' enter)" = change-footer:keys ] || fail "remove with nothing asked did something"
@@ -654,9 +672,6 @@ seen=(); for _ in 1 2 3 4 5; do seen+=("$(wave agent1)"); sleep 0.2; done
 [ "$(kinds "${seen[@]}")" = 1 ] || fail "the working rows moved under an open field: ${seen[*]}"
 # Closing reloads the list, and fzf drops keys until that reload is done.
 t send-keys -t "$p" Escape; sleep 1
-t send-keys -t "$p" /
-label filter || fail "the filter kept the field's label: $(t capture-pane -p -t "$p" | head -12)"
-t send-keys -t "$p" Escape; sleep 0.3
 # G's field starts from the agent's group.
 t set -p -t "${extra[${on#agent}-1]}" @agent_group 'my review'; sleep 0.3
 t send-keys -t "$p" G
@@ -664,8 +679,28 @@ label "group · $on" || fail "G did not open the field: $(t capture-pane -p -t "
 for _ in $(seq 20); do t capture-pane -p -t "$p" | grep -q '› my review' && break; sleep 0.2; done
 t capture-pane -p -t "$p" | grep -q '› my review' || fail "G's field not filled with the group: $(t capture-pane -p -t "$p" | head -12)"
 t send-keys -t "$p" Escape; sleep 1
+# x asks remove? [Y/n] and takes one key: another is wiped, n keeps, y removes.
+gone_pane() { ! t list-panes -a -F '#{pane_id}' | grep -qx -- "$1"; }
+asked() { t capture-pane -p -t "$p" | grep -q 'remove? \[Y/n\] *│'; }
+closed() { for _ in $(seq 20); do asked || return 0; sleep 0.2; done; return 1; }
+xp="${extra[${on#agent}-1]}"
+t send-keys -t "$p" x; label "remove · $on" || fail "x did not open the question: $(t capture-pane -p -t "$p")"
+t capture-pane -p -t "$p" | grep -q 'remove? \[Y/n\] *│' || fail "remove prompt: $(t capture-pane -p -t "$p")"
+t capture-pane -p -t "$p" | grep -q '│ *y ↵ remove  n esc keep *│' || fail "remove footer: $(t capture-pane -p -t "$p")"
+t send-keys -t "$p" z; sleep 0.5
+t capture-pane -p -t "$p" | grep -q 'remove? \[Y/n\] *│' && label "remove · $on" || fail "another key changed the question: $(t capture-pane -p -t "$p")"
+t send-keys -t "$p" n; closed || fail "n did not close the question: $(t capture-pane -p -t "$p")"
+gone_pane "$xp" && fail "n removed the pane"
+sleep 2; t send-keys -t "$p" x; label "remove · $on" || fail "x did not open the question again"
+t send-keys -t "$p" Y; for _ in $(seq 20); do gone_pane "$xp" && break; sleep 0.2; done
+gone_pane "$xp" || fail "Y did not remove the pane: $(t capture-pane -p -t "$p")"
+closed || fail "Y left the question open: $(t capture-pane -p -t "$p")"
+sleep 1
+t send-keys -t "$p" /
+label filter || fail "the filter kept the field's label: $(t capture-pane -p -t "$p" | head -12)"
+t send-keys -t "$p" Escape; sleep 0.3
 "$here/src/agents-dock" toggle "$w1"; sleep 0.5
-for x in "${extra[@]}"; do t kill-pane -t "$x"; done
+for x in "${extra[@]}"; do t kill-pane -t "$x" 2>/dev/null || true; done
 
 # @agents_panel_key_<action> moves a panel key, footer hint and all; empty
 # unbinds it.
