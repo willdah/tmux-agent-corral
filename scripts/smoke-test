@@ -318,7 +318,7 @@ k ' rename · Fix it ' '' enter "$b" 'Fix it' | grep -q 'name reset' || fail "re
 [ "$(k ' filter ' '' G "$b")" = open-g ] || fail "G did not open on an agent"
 [ -z "$(k ' filter ' '' G -work)" ] || fail "G opened on a heading"
 [ "$(k ' filter ' '' group X)" = ' group · X ' ] || fail "group label"
-k ' group · b ' $'\treview\n ' enter "$b" b | grep -q 'grouped in .*review' || fail "group footer"
+k ' group · b ' $'\treview\n ' enter "$b" b | grep -q 'grouped in .*review.*; g shows groups' || fail "group footer, or no g hint with grouping off"
 [ "$(t show -pv -t "$b" @agent_group)" = review ] || fail "group not set, or not trimmed: $(t show -pv -t "$b" @agent_group)"
 [ "$(t show -gv @agents_groups)" = review ] || fail "new group not listed"
 k ' group · c ' 'feat x' enter "$c" c >/dev/null; k ' group · a ' review enter "$a" a >/dev/null
@@ -328,6 +328,9 @@ k ' group · a ' 'a|b' enter "$a" a | grep -q 'not grouped: .*|' || fail "a name
 k ' group · a ' '' enter "$a" a | grep -q 'ungrouped' || fail "ungroup footer"
 [ -z "$(t show -pv -t "$a" @agent_group 2>/dev/null)" ] || fail "an empty name kept the group"
 [ "$(k ' group · a ' '' enter "$a" a)" = change-footer:keys ] || fail "an unchanged group said it changed"
+# ↵ on an unchanged name puts a group dropped from the list back.
+t set -g @agents_groups 'feat x'; k ' group · b ' review enter "$b" b >/dev/null
+[ "$(t show -gv @agents_groups)" = 'feat x|review' ] || fail "an unchanged name did not re-add its group: $(t show -gv @agents_groups)"
 # Membership outlives the agent, not the pane.
 TMUX_PANE=$c "$here/src/agent-state" clear </dev/null; TMUX_PANE=$c "$here/src/agent-state" done </dev/null
 [ "$(t show -pv -t "$c" @agent_group)" = 'feat x' ] || fail "clear took the group"
@@ -349,6 +352,13 @@ NO_COLOR=1 FZF_COLUMNS=42 "$here/src/agents" --list | grep '^-empty' | cut -f2 |
 TMUX_PANE=$a "$here/src/agent-state" idle </dev/null; t set -g @agents_hide_idle on
 l="$("$here/src/agents" --list)"
 grep -q '^-review' <<<"$l" && grep -q '^-empty' <<<"$l" && ! grep -q "^$a" <<<"$l" || fail "hiding idle rows hid a group: $l"
+# Grouped, the panel opens on the first agent, past empty headings; with
+# every agent hidden, the hint shows, not bare headings.
+mkdir "$tmp/first"; AGENTS_STATE="$tmp/first" "$here/src/agents" --list0 >/dev/null
+[ "$(AGENTS_STATE="$tmp/first" k ' filter ' '' first)" = 'pos(4)' ] || fail "grouped panel opened on: $(AGENTS_STATE="$tmp/first" k ' filter ' '' first)"
+TMUX_PANE=$b "$here/src/agent-state" idle </dev/null; TMUX_PANE=$c "$here/src/agent-state" idle </dev/null; TMUX_PANE=$d "$here/src/agent-state" idle </dev/null
+NO_COLOR=1 "$here/src/agents" --list | grep -q 'idle agents hidden' || fail "all hidden, grouped: $("$here/src/agents" --list)"
+TMUX_PANE=$b "$here/src/agent-state" input </dev/null; TMUX_PANE=$c "$here/src/agent-state" done </dev/null; TMUX_PANE=$d "$here/src/agent-state" input </dev/null
 t set -g @agents_hide_idle off \; set -g @agents_group off; TMUX_PANE=$a "$here/src/agent-state" running </dev/null
 order="$("$here/src/agents" --rows | cut -f3 | tr '\n' ' ')"
 case "$order" in "$b $d $c $a "|"$d $b $c $a ") ;; *) fail "ungrouped order with groups set: $order" ;; esac

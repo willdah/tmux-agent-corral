@@ -387,7 +387,8 @@ list() {
   [ "$hn" -le "$cols" ] || hn=$cols
   [ "$hn" -le "$rw" ] || { tw=$(( tw + hn - rw )); rw=$hn; }
 
-  if [ -z "$rows" ]; then
+  # Your groups' headings stay with no rows under them: count only agents.
+  if ! printf '%s\n' "$rows" | grep -q "^[^H]"; then
     # Nothing shown but idle agents: they are hidden, not gone.
     [ -z "${AGENTS_STATE:-}" ] || read -r _ _ _ _ nidle _ 2>/dev/null <"$AGENTS_STATE/sum" || true
     if [ "$nidle" -gt 0 ]; then
@@ -657,11 +658,11 @@ regroup() {
   local n="${2:-}" gs; n="${n//[$'\t\n\r\037']/ }"
   n="${n#"${n%%[! ]*}"}"; n="${n%"${n##*[! ]}"}"
   case "$n" in (*'|'*) echo "a group name can't hold |" >&2; return 1 ;; esac
-  [ -n "$(tmux display -p -t "$1" '#{pane_id}' 2>/dev/null)" ] || { echo 'it is gone' >&2; return 1; }
   [ -n "$n" ] || { tmux set -pu -t "$1" @agent_group; return; }
+  tmux set -p -t "$1" @agent_group "$n" || return
   gs="$(tmux show -gv @agents_groups 2>/dev/null || true)"
   case "|$gs|" in (*"|$n|"*) ;; (*) tmux set -g @agents_groups "${gs:+$gs|}$n" ;; esac
-  tmux set -p -t "$1" @agent_group "$n" && printf '%s' "$n"
+  printf '%s' "$n"
 }
 
 # kill_pane PANE: closes the agent's pane, and its window or session with it
@@ -797,10 +798,15 @@ key() {
                           elif ! rename "$2" "$FZF_QUERY" 2>/dev/null; then did="${AMBER}✗${R} not renamed: $TEXT$3$R is gone"
                           elif [ -n "$FZF_QUERY" ]; then did="${GREEN}✓${R} renamed to $TEXT$FZF_QUERY"
                           else did="${GREEN}✓${R} name reset"; fi ;;
-    'enter: group · '*)   local out
-                          if [ "$FZF_QUERY" = "$(tmux display -p -t "$2" '#{@agent_group}' 2>/dev/null)" ]; then :
+    'enter: group · '*)   local out k
+                          # Unchanged is a cancel, unless the group was dropped from the list: ↵ puts it back.
+                          if [ "$FZF_QUERY" = "$(tmux display -p -t "$2" '#{@agent_group}' 2>/dev/null)" ] &&
+                             { [ -z "$FZF_QUERY" ] || case "|$(tmux show -gv @agents_groups 2>/dev/null)|" in (*"|$FZF_QUERY|"*) ;; (*) false ;; esac; }; then :
                           elif out="$(regroup "$2" "$FZF_QUERY" 2>&1)"; then
                             if [ -n "$out" ]; then did="${GREEN}✓${R} grouped in $TEXT$out"
+                              # Grouping off, the list shows no sign of it: say how to see it.
+                              [ "$(tmux show -gv @agents_group 2>/dev/null)" = on ] ||
+                                { k="$(keymap | awk '$1 == "group" { print $2 }')"; did+="$R$DIM${k:+; $k shows groups}"; }
                             else did="${GREEN}✓${R} ungrouped $TEXT$3"; fi
                           else did="${AMBER}✗${R} not grouped: $TEXT$out"; fi ;;
     'enter: remove · '*)  local dir wt; dir="$(tmux display -p -t "${2:-}" '#{pane_current_path}' 2>/dev/null)"
@@ -827,7 +833,8 @@ key() {
                           else did="${AMBER}✗${R} not removed: $TEXT${out##*$'\n'}"; fi ;;
     enter:*)              printf '%s' "$AGENTS_ENTER"; return ;;
     esc:' filter ')             [ "${FZF_INPUT_STATE:-hidden}" != hidden ] || { printf abort; return; } ;;
-    first:*)              [ "$(tmux show -gv @agents_group 2>/dev/null)" = on ] && printf 'pos(2)'; return 0 ;;
+    first:*)              [ "$(tmux show -gv @agents_group 2>/dev/null)" = on ] &&
+                            awk -F"$US" '$1 != "H" { print "pos(" NR ")"; exit }' "$AGENTS_STATE/rows" 2>/dev/null; return 0 ;;
     restore:' filter ')   ;;
     restore:*)            return ;;
   esac

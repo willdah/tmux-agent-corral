@@ -75,7 +75,8 @@ if -F '#{m/r:^[0-9]+$,#{@agent_c_border}}'  { set -gF @agent_c_border  'colour#{
 # twice as wide as it is.
 set -goq @agents_dock_width 64
 
-# The panel groups its rows under each tmux session's name when this is on;
+# The panel groups its rows under your groups (@agents_groups), then each
+# tmux session's name, when this is on;
 # g in the panel toggles it.
 set -goq @agents_group off
 
