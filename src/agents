@@ -396,7 +396,7 @@ list() {
       [ "$nidle" -gt 1 ] || s=''
       printf -- '-\t%s  %s idle agent%s hidden%s%s\n' "$DIM" "$nidle" "$s" "${k:+; $k shows them}" "$R"
     else printf -- '-\t%s  no agents yet. Start claude, copilot, pi, codex or gemini in any pane.%s\n' "$DIM" "$R"; fi
-    return
+    printf '%s\n' "$rows" | grep -q "^H" || return 0
   fi
 
   # A group heading: the session's name at the row's left edge, a faint rule,
@@ -799,16 +799,17 @@ key() {
                           elif [ -n "$FZF_QUERY" ]; then did="${GREEN}✓${R} renamed to $TEXT$FZF_QUERY"
                           else did="${GREEN}✓${R} name reset"; fi ;;
     'enter: group · '*)   local out k
-                          # Unchanged is a cancel, unless the group was dropped from the list: ↵ puts it back.
-                          if [ "$FZF_QUERY" = "$(tmux display -p -t "$2" '#{@agent_group}' 2>/dev/null)" ] &&
-                             { [ -z "$FZF_QUERY" ] || case "|$(tmux show -gv @agents_groups 2>/dev/null)|" in (*"|$FZF_QUERY|"*) ;; (*) false ;; esac; }; then :
+                          # Empty on an ungrouped agent is a cancel; any name goes to regroup,
+                          # which puts a group dropped from the list back.
+                          if [ -z "$FZF_QUERY$(tmux display -p -t "$2" '#{@agent_group}' 2>/dev/null)" ]; then :
                           elif out="$(regroup "$2" "$FZF_QUERY" 2>&1)"; then
                             if [ -n "$out" ]; then did="${GREEN}✓${R} grouped in $TEXT$out"
                               # Grouping off, the list shows no sign of it: say how to see it.
                               [ "$(tmux show -gv @agents_group 2>/dev/null)" = on ] ||
                                 { k="$(keymap | awk '$1 == "group" { print $2 }')"; did+="$R$DIM${k:+; $k shows groups}"; }
                             else did="${GREEN}✓${R} ungrouped $TEXT$3"; fi
-                          else did="${AMBER}✗${R} not grouped: $TEXT$out"; fi ;;
+                          elif [[ "$FZF_QUERY" == *'|'* ]]; then did="${AMBER}✗${R} not grouped: $TEXT$out"
+                          else did="${AMBER}✗${R} not grouped: $TEXT$3$R is gone"; fi ;;
     'enter: remove · '*)  local dir wt; dir="$(tmux display -p -t "${2:-}" '#{pane_current_path}' 2>/dev/null)"
                           # The question wipes what it doesn't take, so a query here is one
                           # typed before its label landed: keep the pane.

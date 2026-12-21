@@ -328,6 +328,7 @@ k ' group · a ' 'a|b' enter "$a" a | grep -q 'not grouped: .*|' || fail "a name
 k ' group · a ' '' enter "$a" a | grep -q 'ungrouped' || fail "ungroup footer"
 [ -z "$(t show -pv -t "$a" @agent_group 2>/dev/null)" ] || fail "an empty name kept the group"
 [ "$(k ' group · a ' '' enter "$a" a)" = change-footer:keys ] || fail "an unchanged group said it changed"
+k ' group · gone ' x enter %99999 gone | grep -q 'not grouped: .*gone.* is gone' || fail "group of a gone pane: $(k ' group · gone ' x enter %99999 gone)"
 # ↵ on an unchanged name puts a group dropped from the list back.
 t set -g @agents_groups 'feat x'; k ' group · b ' review enter "$b" b >/dev/null
 [ "$(t show -gv @agents_groups)" = 'feat x|review' ] || fail "an unchanged name did not re-add its group: $(t show -gv @agents_groups)"
@@ -353,11 +354,12 @@ TMUX_PANE=$a "$here/src/agent-state" idle </dev/null; t set -g @agents_hide_idle
 l="$("$here/src/agents" --list)"
 grep -q '^-review' <<<"$l" && grep -q '^-empty' <<<"$l" && ! grep -q "^$a" <<<"$l" || fail "hiding idle rows hid a group: $l"
 # Grouped, the panel opens on the first agent, past empty headings; with
-# every agent hidden, the hint shows, not bare headings.
+# every agent hidden, the hint shows above your groups' headings.
 mkdir "$tmp/first"; AGENTS_STATE="$tmp/first" "$here/src/agents" --list0 >/dev/null
 [ "$(AGENTS_STATE="$tmp/first" k ' filter ' '' first)" = 'pos(4)' ] || fail "grouped panel opened on: $(AGENTS_STATE="$tmp/first" k ' filter ' '' first)"
 TMUX_PANE=$b "$here/src/agent-state" idle </dev/null; TMUX_PANE=$c "$here/src/agent-state" idle </dev/null; TMUX_PANE=$d "$here/src/agent-state" idle </dev/null
-NO_COLOR=1 "$here/src/agents" --list | grep -q 'idle agents hidden' || fail "all hidden, grouped: $("$here/src/agents" --list)"
+l="$(NO_COLOR=1 "$here/src/agents" --list)"
+grep -q 'idle agents hidden' <<<"$l" && grep -q '^-review' <<<"$l" && grep -q '^-empty' <<<"$l" || fail "all hidden, grouped: $l"
 TMUX_PANE=$b "$here/src/agent-state" input </dev/null; TMUX_PANE=$c "$here/src/agent-state" done </dev/null; TMUX_PANE=$d "$here/src/agent-state" input </dev/null
 t set -g @agents_hide_idle off \; set -g @agents_group off; TMUX_PANE=$a "$here/src/agent-state" running </dev/null
 order="$("$here/src/agents" --rows | cut -f3 | tr '\n' ' ')"
