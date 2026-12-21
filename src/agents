@@ -707,6 +707,9 @@ slash() {
 #   key d PANE              ask, in the input field, before removing an agent's pane
 #   key kill SHOWN          its amber label, naming the agent, cut for the dock
 #   key wt                  the label for the worktree question that may follow
+#   key change              a key typed in either remove question: y or Y answers as ↵,
+#                           n or N as esc, any other is wiped
+#   key answer enter|esc    that answer, if the question is still open
 #   key enter PANE SHOWN    send, rename or remove, then say in the footer how it went,
 #                           put back by key restore 3s later; elsewhere, jump
 #   key esc                 leave the field, or close the panel
@@ -737,6 +740,18 @@ key() {
                           return ;;
     wt:*)                 local wt; read -r wt 2>/dev/null <"$AGENTS_STATE/ask" || return 0
                           printf ' %sremove worktree · %s%s ' "$AMBER" "${wt##*/}" "$R"; return ;;
+    # A [Y/n] question takes one key, through the ↵ and esc binds; the
+    # empty query it opens with, and keys in any other field, do nothing.
+    # The answer is posted back, not chained: fzf puts the query back if the
+    # field closes inside a change event, and the hidden query filters the list.
+    change:' remove'*)    local to=''
+                          case "${FZF_QUERY:-}" in '') return 0 ;; [yY]) to=enter ;; [nN]) to=esc ;; esac
+                          printf 'change-query()'
+                          [ -z "$to" ] || printf '+execute-silent[(curl -fs -XPOST localhost:$FZF_PORT -d %s) >/dev/null 2>&1 &]' "'transform:$self --key answer $to'"
+                          return ;;
+    # Two quick answers post two: only the first finds the question open.
+    answer:' remove'*)    printf 'trigger(%s)' "$2"; return ;;
+    change:*|answer:*)    return 0 ;;
     message:*|rename:*)   local n="${2:-}"; [ "${#n}" -le 24 ] || n="${n:0:23}…"
                           printf ' %s · %s ' "$1" "$n"
                           return ;;
@@ -754,7 +769,8 @@ key() {
                           elif [ -n "$FZF_QUERY" ]; then did="${GREEN}✓${R} renamed to $TEXT$FZF_QUERY"
                           else did="${GREEN}✓${R} name reset"; fi ;;
     'enter: remove · '*)  local dir wt; dir="$(tmux display -p -t "${2:-}" '#{pane_current_path}' 2>/dev/null)"
-                          # Anything typed (an "n", say) cancels: only esc or a bare ↵ answers.
+                          # The question wipes what it doesn't take, so a query here is one
+                          # typed before its label landed: keep the pane.
                           if [ -n "$FZF_QUERY" ]; then :
                           elif kill_pane "$2" 2>/dev/null; then did="${GREEN}✓${R} removed $TEXT$3"
                             # A worktree that loses nothing gets a second question, which the
@@ -764,7 +780,7 @@ key() {
                           else did="${AMBER}✗${R} not removed: $TEXT$3$R is gone"; fi ;;
     remove:*)             local wt n; { read -r wt; read -r n; } 2>/dev/null <"$AGENTS_STATE/ask" || return 0
                           [ "${#n}" -le 24 ] || n="${n:0:23}…"
-                          printf '%s✓%s removed %s%s  %s↵%s remove  %sesc%s keep%s' \
+                          printf '%s✓%s removed %s%s  %sy ↵%s remove  %sn esc%s keep%s' \
                             "$GREEN" "$R" "$TEXT" "$n" "$R$B$TEXT" "$UB$DIM" "$B$TEXT" "$UB$DIM" "$R"
                           return ;;
     'enter: remove worktree · '*) local wt out; read -r wt 2>/dev/null <"$AGENTS_STATE/ask" || wt=''
@@ -939,7 +955,7 @@ panel() {
   # m, n and d label the field with what it does and to whom, d's in amber.
   # Each label is set in the background: fzf drops a label change in the same
   # chain as show-input.
-  local ask="unbind($lock)+disable-search+change-query()+show-input+change-prompt(› )" yes="$B${TEXT}↵$UB$DIM remove  $B${TEXT}esc$UB$DIM cancel$R"
+  local ask="unbind($lock)+disable-search+change-query()+show-input+change-prompt(remove? [Y/n] )" yes="$B${TEXT}y ↵$UB$DIM remove  $B${TEXT}n esc$UB$DIM keep$R"
   local close="+clear-query+enable-search+hide-input+change-prompt(⌕ )+change-input-label( filter )+rebind($lock)+track-current+reload-sync($self --list0)"
   export AGENTS_ENTER="$enter" AGENTS_FOOTER="${footer%  }" \
     AGENTS_M="$open+change-footer(${DIM}↵ send  esc cancel${R})+bg-transform-input-label($self --key message {3})+change-query()" \
@@ -972,6 +988,7 @@ panel() {
     --color="prompt:$bc,query:255" \
     --bind="enter:transform($self --key enter {1} {3})$close" \
     --bind="esc:transform($self --key esc)$close" \
+    --bind="change:transform($self --key change)" \
     --bind="/:transform($self --key slash)+transform($self --key shut)" \
     ${binds[@]+"${binds[@]}"} \
     >/dev/null || true
