@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format follows
 New entries are written by the release workflow from the conventional commit
 messages and PR titles merged since the previous release.
 
+## [0.27.1](https://github.com/willdah/tmux-agent-corral/compare/0.27.0...0.27.1) - 2026-12-21
+
+### Fixed
+
+- ask remove? [Y/n] and act on a single key
+
 ## [0.27.0](https://github.com/willdah/tmux-agent-corral/compare/0.26.1...0.27.0) - 2026-12-20
 
 ### Added
