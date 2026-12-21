@@ -327,6 +327,7 @@ k ' group · a ' 'a|b' enter "$a" a | grep -q 'not grouped: .*|' || fail "a name
 [ "$(t show -pv -t "$a" @agent_group)|$(t show -gv @agents_groups)" = 'review|review|feat x' ] || fail "a name with | changed something"
 k ' group · a ' '' enter "$a" a | grep -q 'ungrouped' || fail "ungroup footer"
 [ -z "$(t show -pv -t "$a" @agent_group 2>/dev/null)" ] || fail "an empty name kept the group"
+[ "$(k ' group · a ' '' enter "$a" a)" = change-footer:keys ] || fail "an unchanged group said it changed"
 # Membership outlives the agent, not the pane.
 TMUX_PANE=$c "$here/src/agent-state" clear </dev/null; TMUX_PANE=$c "$here/src/agent-state" done </dev/null
 [ "$(t show -pv -t "$c" @agent_group)" = 'feat x' ] || fail "clear took the group"
@@ -351,6 +352,10 @@ grep -q '^-review' <<<"$l" && grep -q '^-empty' <<<"$l" && ! grep -q "^$a" <<<"$
 t set -g @agents_hide_idle off \; set -g @agents_group off; TMUX_PANE=$a "$here/src/agent-state" running </dev/null
 order="$("$here/src/agents" --rows | cut -f3 | tr '\n' ' ')"
 case "$order" in "$b $d $c $a "|"$d $b $c $a ") ;; *) fail "ungrouped order with groups set: $order" ;; esac
+# A backslash in a group's name is kept as typed.
+t set -g @agents_groups 'r\new' \; set -p -t "$c" @agent_group 'r\new' \; set -g @agents_group on
+[ "$("$here/src/agents" --rows | head -2 | cut -f3 | tr '\n' ' ')" = "-r\\new $c " ] || fail "a group with a backslash: $("$here/src/agents" --rows | cut -f3 | tr '\n' ' ')"
+t set -g @agents_group off
 t set -gu @agents_groups \; set -pu -t "$a" @agent_group \; set -pu -t "$c" @agent_group \; set -pu -t "$d" @agent_group
 # @agents_panel_key_regroup moves G, or unbinds it.
 [ "$("$here/src/agents" --keys | awk '$1 == "regroup" { print $2 }')" = G ] || fail "regroup not on G"
@@ -756,6 +761,11 @@ landed "$c" "--next to a finished agent"
 t switch-client -t "$w1" \; select-pane -t "$a"; "$here/src/agents" --next
 [ "$(t display -p '#{pane_id}')" = "$a" ] || fail "--next moved with nobody needing you: $(t display -p "#{pane_id}") $("$here/src/agents" --rows)"
 TMUX_PANE=$b "$here/src/agent-state" input </dev/null; TMUX_PANE=$d "$here/src/agent-state" input </dev/null
+# Grouped, an agent in your first group that needs nothing does not hide one that does.
+t set -g @agents_groups review \; set -p -t "$a" @agent_group review \; set -g @agents_group on \; select-pane -t "$a"
+"$here/src/agents" --next
+case "$(t display -p '#{pane_id}')" in "$b"|"$d") ;; *) fail "grouped --next missed the wait: $(t display -p '#{pane_id}')" ;; esac
+t set -gu @agents_groups \; set -pu -t "$a" @agent_group \; set -g @agents_group off \; switch-client -t "$w1" \; select-pane -t "$a"
 kill "$cc" 2>/dev/null || true
 TMUX_PANE=$c "$here/src/agent-state" clear </dev/null
 t source-file "$here/agents.tmux"

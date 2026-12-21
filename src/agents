@@ -296,8 +296,9 @@ rows() {
     fb="$sess"; [ "$group" = on ] && fb="${dir##*/}"
     printf "%s${US}%s${US}%s${US}%s${US}%s${US}%s${US}%s${US}%s${US}%s${US}%s${US}%s\n" "$rank" "${since:-0}" "$id" "$st" "$agent" "$proj" "${name:-${title:-$fb}}" "$sess" "$note" "$grp" "$stat"
   done | sort -t"$US" "${keys[@]}" | if [ "$group" = on ]; then
-    awk -F"$US" -v OFS="$US" -v gs="$groups" '
-      BEGIN { n = split(gs, g, "|"); for (i = 1; i <= n; i++) if (g[i] != "" && !(g[i] in mine)) { mine[g[i]] = 1; o[k++] = g[i]; r[g[i]] = "" } }
+    # Through the environment: awk would read escapes in a -v value.
+    gs="$groups" awk -F"$US" -v OFS="$US" '
+      BEGIN { n = split(ENVIRON["gs"], g, "|"); for (i = 1; i <= n; i++) if (g[i] != "" && !(g[i] in mine)) { mine[g[i]] = 1; o[k++] = g[i]; r[g[i]] = "" } }
       { s = ($10 in mine) ? $10 : $8 }
       !(s in r) { o[k++] = s }
       { c[s, $1]++; r[s] = r[s] $0 "\n" }
@@ -544,12 +545,13 @@ jump() {
 }
 
 # next: jump to the agent that needs you: the longest wait on you, else the
-# finished one that has waited longest to be seen. The first row says which,
-# grouped or not; sweep first, so a dead agent's mark doesn't win.
+# finished one that has waited longest to be seen: the least rank, then
+# since, as groups put rows out of that order. Sweep first, so a dead
+# agent's mark doesn't win.
 next() {
   local id
   "${self%/*}/agent-state" sweep
-  id="$(nostat=1 rows | awk -F"$US" '$1 != "H" && !n++ && $1 <= 1 { print $3 }')"
+  id="$(nostat=1 rows | awk -F"$US" '$1 != "H" && $1 <= 1 && (id == "" || $1 < r || ($1 == r && $2 < s)) { r = $1; s = $2; id = $3 } END { print id }')"
   [ -n "$id" ] || { tmux display-message "agents: nobody needs you"; return 0; }
   jump "$id" follow
 }
@@ -650,7 +652,7 @@ rename() {
 # regroup PANE NAME: puts the agent in group NAME, which joins the end of
 # @agents_groups when new, or takes it out of its group when NAME is empty.
 # Tabs and newlines turn into spaces; a | (the list's separator) refuses, as
-# does a gone pane, saying why on stderr.
+# does a gone pane, saying why on stderr. Prints the name it set.
 regroup() {
   local n="${2:-}" gs; n="${n//[$'\t\n\r\037']/ }"
   n="${n#"${n%%[! ]*}"}"; n="${n%"${n##*[! ]}"}"
@@ -659,7 +661,7 @@ regroup() {
   [ -n "$n" ] || { tmux set -pu -t "$1" @agent_group; return; }
   gs="$(tmux show -gv @agents_groups 2>/dev/null || true)"
   case "|$gs|" in (*"|$n|"*) ;; (*) tmux set -g @agents_groups "${gs:+$gs|}$n" ;; esac
-  tmux set -p -t "$1" @agent_group "$n"
+  tmux set -p -t "$1" @agent_group "$n" && printf '%s' "$n"
 }
 
 # kill_pane PANE: closes the agent's pane, and its window or session with it
@@ -781,8 +783,8 @@ key() {
                           elif [ -n "$FZF_QUERY" ]; then did="${GREEN}✓${R} renamed to $TEXT$FZF_QUERY"
                           else did="${GREEN}✓${R} name reset"; fi ;;
     'enter: group · '*)   local out
-                          if out="$(regroup "$2" "$FZF_QUERY" 2>&1)"; then
-                            out="$(tmux display -p -t "$2" '#{@agent_group}' 2>/dev/null)"
+                          if [ "$FZF_QUERY" = "$(tmux display -p -t "$2" '#{@agent_group}' 2>/dev/null)" ]; then :
+                          elif out="$(regroup "$2" "$FZF_QUERY" 2>&1)"; then
                             if [ -n "$out" ]; then did="${GREEN}✓${R} grouped in $TEXT$out"
                             else did="${GREEN}✓${R} ungrouped $TEXT$3"; fi
                           else did="${AMBER}✗${R} not grouped: $TEXT$out"; fi ;;
