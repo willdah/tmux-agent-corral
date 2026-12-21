@@ -17,8 +17,10 @@
 #                     record per agent in panel order, no headings or colours:
 #                     rank (0 needs you, 1 finished, 2 idle, 3 working), since
 #                     (epoch), pane id, state, harness, project, name, session,
-#                     note. Grouped, a heading record leads each session: rank
-#                     H, its counts by rank in the state field, -<session> as id.
+#                     note, group (left off when none). Grouped, a heading
+#                     record leads each group and session: rank H, its counts
+#                     by rank in the state field, -<name> as id, the name in
+#                     the session field and, for a group of yours, field 10.
 #   agents --diff PANE  the preview's diff view: PANE's repo against HEAD
 #   agents --next     jump to the agent that needs you (prefix + N), else say nobody does
 #   agents --click    bind a click on the status marks to the popup (agents.tmux runs it)
@@ -26,18 +28,21 @@
 # A row shows its repo's changes against HEAD (+added-removed lines) after the
 # project, and the agent's note (agent-state note) on a dim line under it.
 #
-# Keys: ↵ jump · y approve · Y always · N deny · m message · s stop · n rename · x remove · c new · / filter · g group · i idle · p preview · d diff · q hide · r refresh
+# Keys: ↵ jump · y approve · Y always · N deny · m message · s stop · n rename · G regroup · x remove · c new · / filter · g group · i idle · p preview · d diff · q hide · r refresh
 # (@agents_panel_key_<action> moves one; agents --keys lists them as set:
 # action, key, popup hint, dock hint).
 #
 # With @agents_hide_idle on (i toggles it), idle rows leave the list but
 # still count in the summary and the headings; --rows lists them all.
 #
-# With @agents_group on (g toggles it), the rows sit under a heading per tmux
-# session, each in the usual order. The session holding the most urgent row
-# comes first (ties by name), so what needs you still tops the panel. A
-# heading names the session and counts its agents by state. Its id is
-# -<session>: unique for tracking, and no pane, so actions skip it, all but n,
+# With @agents_group on (g toggles it), the rows sit under headings, each in
+# the usual order. First come your groups (G puts an agent in one: its
+# @agent_group), in @agents_groups order ('|'-separated), empty ones too; then
+# a heading per tmux session for the rest. The session holding the most
+# urgent row comes first (ties by name), so what needs you still tops them. A
+# group named like a session takes that session's agents under one heading.
+# A heading names its group and counts its agents by state. Its id is
+# -<name>: unique for tracking, and no pane, so actions skip it, all but n,
 # which renames the session.
 #
 # The panel is three boxes: a summary of the agents by state, the filter
@@ -248,14 +253,15 @@ US=$'\037'   # unit separator: unlike a tab, read keeps empty fields
 # below. It clears nothing: agents that died without a word stay listed until
 # `agent-state sweep`, which the panel runs on open and every 10s.
 rows() {
-  local fmt="#{pane_id}${US}#{@agent_state}${US}#{@agent_since}${US}#{@agent}${US}#{session_name}${US}#{pane_current_path}${US}#{@agent_dir}${US}#{@agent_project}${US}#{@agent_name}${US}#{@agent_note}${US}#{pane_title}"
-  local host="${HOSTNAME:-$(hostname)}" group fb keys=('-k1,1n' '-k2,2n') stats="$US" stat
+  local fmt="#{pane_id}${US}#{@agent_state}${US}#{@agent_since}${US}#{@agent}${US}#{session_name}${US}#{pane_current_path}${US}#{@agent_dir}${US}#{@agent_project}${US}#{@agent_name}${US}#{@agent_note}${US}#{pane_title}${US}#{@agent_group}"
+  local host="${HOSTNAME:-$(hostname)}" group groups='' fb keys=('-k1,1n' '-k2,2n') stats="$US" stat
   group="$(tmux show -gv @agents_group 2>/dev/null || true)"
-  [ "$group" = on ] && keys+=('-k8,8')
-  # Grouped, awk gathers each session's rows in the order its first (most
-  # urgent) row came, behind a heading record: H, then the counts by rank.
+  [ "$group" = on ] && { keys+=('-k8,8'); groups="$(tmux show -gv @agents_groups 2>/dev/null || true)"; }
+  # Grouped, awk gathers the rows under your groups, in their order, then each
+  # session's in the order its first (most urgent) row came, behind a heading
+  # record: H, then the counts by rank; a group's carries its name in field 10.
   # tmux before 3.5 prints the separator as a literal \037; turn it back.
-  tmux list-panes -a -f '#{@agent_state}' -F "$fmt" | sed "s/\\\\037/$US/g" | while IFS="$US" read -r id st since agent sess dir pdir proj name note title; do
+  tmux list-panes -a -f '#{@agent_state}' -F "$fmt" | sed "s/\\\\037/$US/g" | while IFS="$US" read -r id st since agent sess dir pdir proj name note title grp; do
     # git runs once per pane and directory; the project then stays on the
     # pane until agent-state clears it with the rest. Only a git answer is
     # kept, so a failure (safe.directory, a repo made later) does not stick.
@@ -288,13 +294,16 @@ rows() {
     case "$title" in ("$host"|'Claude Code'|'GitHub Copilot') title= ;; esac
     # Under the session heading, an untitled row names its directory instead.
     fb="$sess"; [ "$group" = on ] && fb="${dir##*/}"
-    printf "%s${US}%s${US}%s${US}%s${US}%s${US}%s${US}%s${US}%s${US}%s${US}%s\n" "$rank" "${since:-0}" "$id" "$st" "$agent" "$proj" "${name:-${title:-$fb}}" "$sess" "$note" "$stat"
+    printf "%s${US}%s${US}%s${US}%s${US}%s${US}%s${US}%s${US}%s${US}%s${US}%s${US}%s\n" "$rank" "${since:-0}" "$id" "$st" "$agent" "$proj" "${name:-${title:-$fb}}" "$sess" "$note" "$grp" "$stat"
   done | sort -t"$US" "${keys[@]}" | if [ "$group" = on ]; then
-    awk -F"$US" -v OFS="$US" '
-      !($8 in r) { o[k++] = $8 }
-      { c[$8, $1]++; r[$8] = r[$8] $0 "\n" }
+    awk -F"$US" -v OFS="$US" -v gs="$groups" '
+      BEGIN { n = split(gs, g, "|"); for (i = 1; i <= n; i++) if (g[i] != "" && !(g[i] in mine)) { mine[g[i]] = 1; o[k++] = g[i]; r[g[i]] = "" } }
+      { s = ($10 in mine) ? $10 : $8 }
+      !(s in r) { o[k++] = s }
+      { c[s, $1]++; r[s] = r[s] $0 "\n" }
       END { for (i = 0; i < k; i++) { s = o[i]
-        print "H", "", "-" s, (c[s,0]+0) " " (c[s,1]+0) " " (c[s,2]+0) " " (c[s,3]+0), "", "", "", s
+        h = "H" OFS "" OFS "-" s OFS (c[s,0]+0) " " (c[s,1]+0) " " (c[s,2]+0) " " (c[s,3]+0) OFS "" OFS "" OFS "" OFS s
+        print (s in mine) ? h OFS "" OFS s : h
         printf "%s", r[s] } }'
   else cat; fi
 }
@@ -317,10 +326,11 @@ panel_cols() {
 }
 
 # shown <rows>: the rows the list shows. With @agents_hide_idle on ($hide),
-# that is none idle, nor a heading left with none; the counts keep them all.
+# that is none idle, nor a session's heading left with none (a group's stays);
+# the counts keep them all.
 shown() {
   if [ "${hide:-}" = on ]; then
-    printf '%s\n' "$1" | awk -F"$US" '$1 == "H" { split($4, n, " "); if (n[1] + n[2] + n[4] == 0) next } $1 != 2'
+    printf '%s\n' "$1" | awk -F"$US" '$1 == "H" && $10 == "" { split($4, n, " "); if (n[1] + n[2] + n[4] == 0) next } $1 != 2'
   else printf '%s\n' "$1"; fi
 }
 
@@ -357,7 +367,7 @@ list() {
   # The longest title and project, and the width each heading needs to keep
   # its name whole (hn): rows widen their title to match, room allowing.
   local mt=0 mp=0 ms=0 hn=0 n ns i gl=(▲ ✓ zᶻ ●)
-  while IFS="$US" read -r rank _ _ st _ proj title sess _ stat; do
+  while IFS="$US" read -r rank _ _ st _ proj title sess _ _ stat; do
     if [ "$rank" = H ]; then
       read -r -a ns <<<"$st"
       n=$(( ${#sess} + 4 ))
@@ -397,7 +407,7 @@ list() {
   hw=$(( hw - 1 ))
   [ "$hw" -ge 5 ] || hw=5
   printf -v bars '%*s' "$hw" ''; bars="${bars// /─}"
-  while IFS="$US" read -r rank since id st agent proj title sess note stat; do
+  while IFS="$US" read -r rank since id st agent proj title sess note _ stat; do
     local glyph col who ago where='' sc='' nl=''
     if [ "$rank" = H ]; then
       read -r -a ns <<<"$st"
@@ -637,6 +647,21 @@ rename() {
   fi
 }
 
+# regroup PANE NAME: puts the agent in group NAME, which joins the end of
+# @agents_groups when new, or takes it out of its group when NAME is empty.
+# Tabs and newlines turn into spaces; a | (the list's separator) refuses, as
+# does a gone pane, saying why on stderr.
+regroup() {
+  local n="${2:-}" gs; n="${n//[$'\t\n\r\037']/ }"
+  n="${n#"${n%%[! ]*}"}"; n="${n%"${n##*[! ]}"}"
+  case "$n" in (*'|'*) echo "a group name can't hold |" >&2; return 1 ;; esac
+  [ -n "$(tmux display -p -t "$1" '#{pane_id}' 2>/dev/null)" ] || { echo 'it is gone' >&2; return 1; }
+  [ -n "$n" ] || { tmux set -pu -t "$1" @agent_group; return; }
+  gs="$(tmux show -gv @agents_groups 2>/dev/null || true)"
+  case "|$gs|" in (*"|$n|"*) ;; (*) tmux set -g @agents_groups "${gs:+$gs|}$n" ;; esac
+  tmux set -p -t "$1" @agent_group "$n"
+}
+
 # kill_pane PANE: closes the agent's pane, and its window or session with it
 # when it was the last. Fails when the pane is gone.
 kill_pane() {
@@ -700,10 +725,10 @@ slash() {
 # m and n turn fzf's own input line into a field for the selected agent, so
 # the panel never leaves the screen. fzf runs key for each step ($AGENTS_* set
 # by panel):
-#   key m|n PANE [SHOWN]    open the field, on an agent's row only; n also
+#   key m|n|G PANE [SHOWN]  open the field, on an agent's row only; n also
 #                           on a group heading, to rename its session. m
 #                           refuses an agent waiting on you, in the footer
-#   key message|rename SHOWN  the field's label, naming the agent, cut for the dock
+#   key message|rename|group SHOWN  the field's label, naming the agent, cut for the dock
 #   key d PANE              ask, in the input field, before removing an agent's pane
 #   key kill SHOWN          its amber label, naming the agent, cut for the dock
 #   key wt                  the label for the worktree question that may follow
@@ -730,6 +755,8 @@ key() {
                           if [ "$1" = m ] && waiting "$2"; then did="${AMBER}✗${R} that one is waiting on you; answer it first"
                           elif [ "$1" = m ]; then printf '%s' "$AGENTS_M"; return
                           else printf '%s' "$AGENTS_N"; return; fi ;;
+    G:*)                  is_pane "${2:-}" || return 0
+                          printf '%s' "$AGENTS_G"; return ;;
     d:*)                  is_pane "${2:-}" || return 0
                           printf '%s' "$AGENTS_D"; return ;;
     kill:*)               local n="${2:-}"; [ "${#n}" -le 24 ] || n="${n:0:23}…"
@@ -737,7 +764,7 @@ key() {
                           return ;;
     wt:*)                 local wt; read -r wt 2>/dev/null <"$AGENTS_STATE/ask" || return 0
                           printf ' %sremove worktree · %s%s ' "$AMBER" "${wt##*/}" "$R"; return ;;
-    message:*|rename:*)   local n="${2:-}"; [ "${#n}" -le 24 ] || n="${n:0:23}…"
+    message:*|rename:*|group:*) local n="${2:-}"; [ "${#n}" -le 24 ] || n="${n:0:23}…"
                           printf ' %s · %s ' "$1" "$n"
                           return ;;
     'enter: message · '*) if [ -z "$FZF_QUERY" ]; then :
@@ -753,6 +780,12 @@ key() {
                           elif ! rename "$2" "$FZF_QUERY" 2>/dev/null; then did="${AMBER}✗${R} not renamed: $TEXT$3$R is gone"
                           elif [ -n "$FZF_QUERY" ]; then did="${GREEN}✓${R} renamed to $TEXT$FZF_QUERY"
                           else did="${GREEN}✓${R} name reset"; fi ;;
+    'enter: group · '*)   local out
+                          if out="$(regroup "$2" "$FZF_QUERY" 2>&1)"; then
+                            out="$(tmux display -p -t "$2" '#{@agent_group}' 2>/dev/null)"
+                            if [ -n "$out" ]; then did="${GREEN}✓${R} grouped in $TEXT$out"
+                            else did="${GREEN}✓${R} ungrouped $TEXT$3"; fi
+                          else did="${AMBER}✗${R} not grouped: $TEXT$out"; fi ;;
     'enter: remove · '*)  local dir wt; dir="$(tmux display -p -t "${2:-}" '#{pane_current_path}' 2>/dev/null)"
                           # Anything typed (an "n", say) cancels: only esc or a bare ↵ answers.
                           if [ -n "$FZF_QUERY" ]; then :
@@ -849,6 +882,7 @@ deny      N deny      deny
 message   m message   msg
 interrupt s interrupt stop
 rename    n rename    name
+regroup   G regroup   -
 kill      x remove    remove
 new       c new       -
 group     g group     -
@@ -902,12 +936,13 @@ panel() {
   addhint ↵ jump
   while read -r -a k; do
     a="${k[0]}"
-    case "$a" in approve|always|deny|message|interrupt) gk=1 ;; rename|kill|new) gk=2 ;; *) gk=3 ;; esac
+    case "$a" in approve|always|deny|message|interrupt) gk=1 ;; rename|regroup|kill|new) gk=2 ;; *) gk=3 ;; esac
     if [ "$gk" -gt "$g" ]; then newline; [ "$gk" = 3 ] && addhint / filter; g=$gk; fi
     case "$a" in
       approve|always|deny) binds+=(--bind="${k[1]}:execute-silent($self --$a {1})+track-current+reload-sync($self --list0)") ;;
       message)   binds+=(--bind="${k[1]}:transform($self --key m {1} {3})") ;;
       rename)    binds+=(--bind="${k[1]}:transform($self --key n {1})") ;;
+      regroup)   binds+=(--bind="${k[1]}:transform($self --key G {1})") ;;
       interrupt) binds+=(--bind="${k[1]}:execute-silent($self --interrupt {1})") ;;
       kill)      binds+=(--bind="${k[1]}:transform($self --key d {1})") ;;
       new)       binds+=(--bind="${k[1]}:$new") ;;
@@ -944,6 +979,7 @@ panel() {
   export AGENTS_ENTER="$enter" AGENTS_FOOTER="${footer%  }" \
     AGENTS_M="$open+change-footer(${DIM}↵ send  esc cancel${R})+bg-transform-input-label($self --key message {3})+change-query()" \
     AGENTS_N="$open+change-footer(${DIM}↵ rename  esc cancel${R})+bg-transform-input-label($self --key rename {3})+transform-query(printf %s {3})" \
+    AGENTS_G="$open+change-footer(${DIM}↵ group  empty ungroups  esc cancel${R})+bg-transform-input-label($self --key group {3})+transform-query(tmux display -p -t {1} '#{@agent_group}')" \
     AGENTS_D="$ask+change-footer($yes)+bg-transform-input-label($self --key kill {3})" \
     AGENTS_W="$ask+transform-footer($self --key remove)+bg-transform-input-label($self --key wt)"
 
@@ -998,7 +1034,8 @@ case "${1:-}" in
   --frame)     list cached | nul ;;
   --stage)     r="$(rows)" && printf '%s\n' "$r" >"$AGENTS_STATE/next.$$" && mv "$AGENTS_STATE/next.$$" "$AGENTS_STATE/next" ;;
   --header)    header ;;
-  --rows)      nostat=1 rows | cut -d"$US" -f1-9 | tr "$US" '\t' ;;
+  # The group, field 10, is left off when empty, so a record without one keeps its nine fields.
+  --rows)      nostat=1 rows | cut -d"$US" -f1-10 | sed "s/$US\$//" | tr "$US" '\t' ;;
   --diff)      diffview "${2:-}" ;;
   # d: flip the peek between the agent's screen, which follows its end, and
   # its diff, which opens at the top.

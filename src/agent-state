@@ -16,6 +16,8 @@
 #   @agent_state  input | running | done | idle
 #   @agent_since  epoch seconds of the last state change
 #   @agent_name   a name given in the agents panel (n); cleared here too
+#   @agent_group  the group the panel's G put it in; kept here: it is the
+#                 pane's, so it outlives the agent
 #   @agent_dir, @agent_project
 #                 the panel's cached project lookup; cleared here too
 #   @agent_note   a line the panel shows under the row (note, or the wait

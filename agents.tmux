@@ -79,6 +79,11 @@ set -goq @agents_dock_width 64
 # g in the panel toggles it.
 set -goq @agents_group off
 
+# Your own groups, '|'-separated, which come first when grouped, in this
+# order, empty ones too. G in the panel puts an agent in one (a new name
+# joins the end). Seed it here to have them after a tmux restart.
+set -goq @agents_groups ""
+
 # The panel leaves idle agents out of its list when this is on (they still
 # count in its summary); i in the panel toggles it.
 set -goq @agents_hide_idle off
@@ -88,7 +93,7 @@ set -goq @agents_hide_idle off
 set -goq @agents_roots ""
 
 # The panel's own keys move with @agents_panel_key_<action>: approve (y),
-# always (Y), deny (N), message (m), interrupt (s), rename (n), kill (x),
+# always (Y), deny (N), message (m), interrupt (s), rename (n), regroup (G), kill (x),
 # new (c), group (g), idle (i), preview (p), diff (d), close (q), reload (r),
 # down (j), up (k). Empty unbinds one; ↵, esc and the arrows stay.
 
