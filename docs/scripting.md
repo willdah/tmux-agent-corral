@@ -43,7 +43,7 @@ p=$(agents-new --dir ~/src/app --branch fix/flaky --agent claude --prompt "find 
 
 ## Find a pane
 
-`agents --rows` prints one tab-separated record per agent in the panel's order: rank (0 needs you, 1 finished, 2 idle, 3 working), since (epoch), pane id, state, harness, project, name, session, note (empty when none). With grouping on, a heading record leads each session: rank `H`, its counts by rank in the state field, `-<session>` as the id. `@agents_hide_idle` doesn't apply: idle agents are listed too.
+`agents --rows` prints one tab-separated record per agent in the panel's order: rank (0 needs you, 1 finished, 2 idle, 3 working), since (epoch), pane id, state, harness, project, name, session, note (empty when none), group (the one `G` put it in; the field is left off when none, so a record without one keeps its nine fields). With grouping on, a heading record leads each group and session: rank `H`, its counts by rank in the state field, `-<name>` as the id, the name in the session field and, for one of your groups, again in field 10. `@agents_hide_idle` doesn't apply: idle agents are listed too.
 
 ```sh
 agents --rows | awk -F'\t' '$4 == "input" { print $3 }'   # every pane waiting on you

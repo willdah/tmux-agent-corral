@@ -74,18 +74,19 @@ Inside the panel:
 | `m` | type a message to it, right in the panel (↵ sends, esc cancels); not to one waiting on you, where it would answer the question |
 | `s` | stop: sends Escape (C-c to Copilot), and only to an agent that is working |
 | `n` | give it a name, starting from the one it shows (empty resets to the agent's own title) |
+| `G` | put it in a group of yours, by name: a new name makes the group, an empty one takes it out. Grouped (`g`), your groups come first; not in the docked panel's key hints, but works there |
 | `x` | remove it: close its pane, once you answer `remove? [Y/n]` with y or ↵ (n or esc keeps it; one key, any other is ignored); the last pane takes its window, the last window its session. If the agent was in a git worktree that has no changes, no untracked or ignored files (a `.env`), no unpushed commits and no other pane in it, a second `[Y/n]` question removes the worktree too (its branch stays) |
 | `c` | start a new agent in a window of its own: pick a folder, a worktree if it's a git repo, the session to add it to, the agent, and a first prompt or none (see [Start a new agent](docs/new-agents.md)); not in the docked panel's key hints, but works there |
 | `/` | filter the list; the action keys type while it's open, and `//` or `Esc` closes it |
 | `i` | hide idle agents (`zᶻ`), or show them again; they still count in the summary and the group headings |
-| `g` | group by tmux session (the session with the most urgent agent first, each heading counting its agents by state); not in the docked panel's key hints, but works there |
+| `g` | group: your groups first (see `G`), in their order, then the other agents by tmux session (the session with the most urgent agent first), each heading counting its agents by state; not in the docked panel's key hints, but works there |
 | `p` | toggle the live preview of the agent's screen |
 | `d` | switch the preview between the agent's screen and its diff: what its repo has changed against HEAD, then the files git does not track yet |
 | `r` | refresh |
 | `j` / `k` | move down / up |
 | `q` / `Esc` | hide the panel (`Esc` closes an open filter or field first) |
 
-To move one of the letter keys, name its action: `set -g @agents_panel_key_interrupt X` (the actions are `approve`, `always`, `deny`, `message`, `interrupt`, `rename`, `kill`, `new`, `group`, `idle`, `preview`, `diff`, `close`, `reload`, `down` and `up`). `x` used to stop and `d` to remove; `set -g @agents_panel_key_interrupt x`, `set -g @agents_panel_key_kill d` and `set -g @agents_panel_key_diff D` bring that back. The keys box at the foot of the panel follows; it shows the hints a line per group: the selected agent, the agents, the panel. An empty value unbinds one. `↵`, `Esc` and the arrows stay as they are.
+To move one of the letter keys, name its action: `set -g @agents_panel_key_interrupt X` (the actions are `approve`, `always`, `deny`, `message`, `interrupt`, `rename`, `regroup`, `kill`, `new`, `group`, `idle`, `preview`, `diff`, `close`, `reload`, `down` and `up`). `x` used to stop and `d` to remove; `set -g @agents_panel_key_interrupt x`, `set -g @agents_panel_key_kill d` and `set -g @agents_panel_key_diff D` bring that back. The keys box at the foot of the panel follows; it shows the hints a line per group: the selected agent, the agents, the panel. An empty value unbinds one. `↵`, `Esc` and the arrows stay as they are.
 
 The panel refreshes the moment an agent changes state, and every 10 seconds to keep the ages current. Visiting a finished agent's pane turns its `✓` into a quiet idle `zᶻ`. A `▲` stays until the agent gets its answer.
 

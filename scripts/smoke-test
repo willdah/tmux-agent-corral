@@ -9,6 +9,7 @@ tmp="$(mktemp -d)"
 proj="$tmp/smokeproj"; mkdir "$proj"   # not a git repo: the project is the directory
 conf="$tmp/tmux.conf"
 cat >"$conf" <<CONF
+set -g @agents_groups 'seeded|x'   # groups seeded before the plugin: it keeps them
 set -g base-index 1
 setw -g pane-base-index 1
 source-file "$here/agents.tmux"
@@ -28,6 +29,8 @@ t new-session -d -s work -x 160 -y 40 'sleep 600' \; \
 TMUX="$(t display -p '#{socket_path}'),0,0"; export TMUX
 id() { t display -p -t "$1" '#{pane_id}'; }
 a=$(id work:1.1) b=$(id work:1.2) c=$(id work:2.1) d=$(id side:1.1) shell=$(id side:2.1)
+[ "$(t show -gv @agents_groups)" = 'seeded|x' ] || fail "the plugin replaced seeded groups: $(t show -gv @agents_groups)"
+t set -gu @agents_groups
 
 TMUX_PANE=$a "$here/src/agent-state" running </dev/null
 TMUX_PANE=$b "$here/src/agent-state" input   </dev/null
@@ -277,7 +280,7 @@ done < <(FZF_COLUMNS=30 "$here/src/agents" --list)
 # full name, the list's hidden third field; ↵ on it untouched must not freeze
 # the title as a name.
 k() { FZF_INPUT_LABEL="$1" FZF_QUERY="${2:-}" AGENTS_ENTER=jump AGENTS_FOOTER=keys \
-  AGENTS_M=open-m AGENTS_N=open-n AGENTS_D=open-d "$here/src/agents" --key "${@:3}"; }
+  AGENTS_M=open-m AGENTS_N=open-n AGENTS_D=open-d AGENTS_G=open-g "$here/src/agents" --key "${@:3}"; }
 shown="$("$here/src/agents" --list | grep "^$b" | cut -f3)"; [ "$shown" = "Fix login" ] || fail "hidden name field: $shown"
 wm="$(t new-window -d -P -F '#{pane_id}' -t side: cat)"; TMUX_PANE=$wm "$here/src/agent-state" running </dev/null
 [ "$(k ' filter ' '' m "$wm")" = open-m ] && [ "$(k ' filter ' '' n "$b")" = open-n ] || fail "m/n did not open on an agent"
@@ -310,6 +313,69 @@ k ' rename · Fix login ' 'Fix it' enter "$b" 'Fix login' | grep -q 'renamed to 
 [ "$(t show -pv -t "$b" @agent_name)" = 'Fix it' ] || fail "rename kept a tab, which splits the panel's records"
 k ' rename · Fix it ' '' enter "$b" 'Fix it' | grep -q 'name reset' || fail "reset footer"
 [ -z "$(t show -pv -t "$b" @agent_name 2>/dev/null)" ] || fail "inline reset kept the name"
+# G puts an agent in a group of yours, on an agent's row only; a new name
+# joins @agents_groups at the end, an empty one takes the agent out.
+[ "$(k ' filter ' '' G "$b")" = open-g ] || fail "G did not open on an agent"
+[ -z "$(k ' filter ' '' G -work)" ] || fail "G opened on a heading"
+[ "$(k ' filter ' '' group X)" = ' group · X ' ] || fail "group label"
+k ' group · b ' $'\treview\n ' enter "$b" b | grep -q 'grouped in .*review.*; g shows groups' || fail "group footer, or no g hint with grouping off"
+[ "$(t show -pv -t "$b" @agent_group)" = review ] || fail "group not set, or not trimmed: $(t show -pv -t "$b" @agent_group)"
+[ "$(t show -gv @agents_groups)" = review ] || fail "new group not listed"
+k ' group · c ' 'feat x' enter "$c" c >/dev/null; k ' group · a ' review enter "$a" a >/dev/null
+[ "$(t show -gv @agents_groups)" = 'review|feat x' ] || fail "groups: $(t show -gv @agents_groups)"
+k ' group · a ' 'a|b' enter "$a" a | grep -q 'not grouped: .*|' || fail "a name with | taken"
+[ "$(t show -pv -t "$a" @agent_group)|$(t show -gv @agents_groups)" = 'review|review|feat x' ] || fail "a name with | changed something"
+k ' group · a ' '' enter "$a" a | grep -q 'ungrouped' || fail "ungroup footer"
+[ -z "$(t show -pv -t "$a" @agent_group 2>/dev/null)" ] || fail "an empty name kept the group"
+[ "$(k ' group · a ' '' enter "$a" a)" = change-footer:keys ] || fail "an unchanged group said it changed"
+k ' group · gone ' x enter %99999 gone | grep -q 'not grouped: .*gone.* is gone' || fail "group of a gone pane: $(k ' group · gone ' x enter %99999 gone)"
+# ↵ on an unchanged name puts a group dropped from the list back.
+t set -g @agents_groups 'feat x'; k ' group · b ' review enter "$b" b >/dev/null
+[ "$(t show -gv @agents_groups)" = 'feat x|review' ] || fail "an unchanged name did not re-add its group: $(t show -gv @agents_groups)"
+# Membership outlives the agent, not the pane.
+TMUX_PANE=$c "$here/src/agent-state" clear </dev/null; TMUX_PANE=$c "$here/src/agent-state" done </dev/null
+[ "$(t show -pv -t "$c" @agent_group)" = 'feat x' ] || fail "clear took the group"
+# --rows: the group in field 10, left off when none, so fields 1-9 stay as they were.
+[ "$("$here/src/agents" --rows | awk -F'\t' -v p="$c" '$3 == p { print NF, $10 }')" = '10 feat x' ] || fail "group field: $("$here/src/agents" --rows)"
+[ "$("$here/src/agents" --rows | awk -F'\t' -v p="$a" '$3 == p { print NF }')" = 9 ] || fail "an ungrouped record grew"
+# Grouped: your groups first, in their order, empty ones too; one named like a
+# session takes that session's agents; then sessions, by urgency. A group not
+# in the list leaves its agent under its session, keeping the group.
+t set -g @agents_groups 'review|empty|feat x|work' \; set -p -t "$a" @agent_group review \; set -pu -t "$b" @agent_group \; \
+  set -p -t "$d" @agent_group gone \; set -g @agents_group on
+order="$("$here/src/agents" --rows | cut -f3 | tr '\n' ' ')"
+[ "$order" = "-review $a -empty -feat x $c -work $b -side $d " ] || fail "grouped by your groups: $order"
+[ "$("$here/src/agents" --rows | awk -F'\t' '$1 == "H" { printf "%s=%s/%s ", $3, NF, $10 }')" = '-review=10/review -empty=10/empty -feat x=10/feat x -work=10/work -side=8/ ' ] ||
+  fail "heading records: $("$here/src/agents" --rows | grep '^H')"
+[ "$(t show -pv -t "$d" @agent_group)" = gone ] || fail "an unlisted group was dropped"
+NO_COLOR=1 FZF_COLUMNS=42 "$here/src/agents" --list | grep '^-empty' | cut -f2 | grep -q $'empty\e\\[22m ─*$' ||
+  fail "empty group heading: $(NO_COLOR=1 FZF_COLUMNS=42 "$here/src/agents" --list | grep '^-empty')"
+TMUX_PANE=$a "$here/src/agent-state" idle </dev/null; t set -g @agents_hide_idle on
+l="$("$here/src/agents" --list)"
+grep -q '^-review' <<<"$l" && grep -q '^-empty' <<<"$l" && ! grep -q "^$a" <<<"$l" || fail "hiding idle rows hid a group: $l"
+# Grouped, the panel opens on the first agent, past empty headings; with
+# every agent hidden, the hint shows above your groups' headings.
+mkdir "$tmp/first"; AGENTS_STATE="$tmp/first" "$here/src/agents" --list0 >/dev/null
+[ "$(AGENTS_STATE="$tmp/first" k ' filter ' '' first)" = 'pos(4)' ] || fail "grouped panel opened on: $(AGENTS_STATE="$tmp/first" k ' filter ' '' first)"
+TMUX_PANE=$b "$here/src/agent-state" idle </dev/null; TMUX_PANE=$c "$here/src/agent-state" idle </dev/null; TMUX_PANE=$d "$here/src/agent-state" idle </dev/null
+l="$(NO_COLOR=1 "$here/src/agents" --list)"
+grep -q 'idle agents hidden' <<<"$l" && grep -q '^-review' <<<"$l" && grep -q '^-empty' <<<"$l" || fail "all hidden, grouped: $l"
+TMUX_PANE=$b "$here/src/agent-state" input </dev/null; TMUX_PANE=$c "$here/src/agent-state" done </dev/null; TMUX_PANE=$d "$here/src/agent-state" input </dev/null
+t set -g @agents_hide_idle off \; set -g @agents_group off; TMUX_PANE=$a "$here/src/agent-state" running </dev/null
+order="$("$here/src/agents" --rows | cut -f3 | tr '\n' ' ')"
+case "$order" in "$b $d $c $a "|"$d $b $c $a ") ;; *) fail "ungrouped order with groups set: $order" ;; esac
+# A backslash in a group's name is kept as typed.
+t set -g @agents_groups 'r\new' \; set -p -t "$c" @agent_group 'r\new' \; set -g @agents_group on
+[ "$("$here/src/agents" --rows | head -2 | cut -f3 | tr '\n' ' ')" = "-r\\new $c " ] || fail "a group with a backslash: $("$here/src/agents" --rows | cut -f3 | tr '\n' ' ')"
+t set -g @agents_group off
+t set -gu @agents_groups \; set -pu -t "$a" @agent_group \; set -pu -t "$c" @agent_group \; set -pu -t "$d" @agent_group
+# @agents_panel_key_regroup moves G, or unbinds it.
+[ "$("$here/src/agents" --keys | awk '$1 == "regroup" { print $2 }')" = G ] || fail "regroup not on G"
+t set -g @agents_panel_key_regroup R
+[ "$("$here/src/agents" --keys | awk '$1 == "regroup" { print $2 }')" = R ] || fail "regroup did not move"
+t set -g @agents_panel_key_regroup ''
+"$here/src/agents" --keys | grep -q '^regroup' && fail "regroup not unbound"
+t set -gu @agents_panel_key_regroup
 mp="$(t new-window -d -P -F '#{pane_id}' -t side: cat)"
 k ' message · cat ' 'hi; -x )' enter "$mp" cat | grep -q 'sent to .*cat' || fail "message footer"
 sleep 0.3; t capture-pane -p -t "$mp" | grep -qF 'hi; -x )' || fail "message not typed"
@@ -618,6 +684,13 @@ seen=(); for _ in 1 2 3 4 5; do seen+=("$(wave agent1)"); sleep 0.2; done
 [ "$(kinds "${seen[@]}")" = 1 ] || fail "the working rows moved under an open field: ${seen[*]}"
 # Closing reloads the list, and fzf drops keys until that reload is done.
 t send-keys -t "$p" Escape; sleep 1
+# G's field starts from the agent's group.
+t set -p -t "${extra[${on#agent}-1]}" @agent_group 'my review'; sleep 0.3
+t send-keys -t "$p" G
+label "group · $on" || fail "G did not open the field: $(t capture-pane -p -t "$p" | head -12)"
+for _ in $(seq 20); do t capture-pane -p -t "$p" | grep -q '› my review' && break; sleep 0.2; done
+t capture-pane -p -t "$p" | grep -q '› my review' || fail "G's field not filled with the group: $(t capture-pane -p -t "$p" | head -12)"
+t send-keys -t "$p" Escape; sleep 1
 # x asks remove? [Y/n] and takes one key: another is wiped, n keeps, y removes.
 gone_pane() { ! t list-panes -a -F '#{pane_id}' | grep -qx -- "$1"; }
 asked() { t capture-pane -p -t "$p" | grep -q 'remove? \[Y/n\] *│'; }
@@ -735,6 +808,11 @@ landed "$c" "--next to a finished agent"
 t switch-client -t "$w1" \; select-pane -t "$a"; "$here/src/agents" --next
 [ "$(t display -p '#{pane_id}')" = "$a" ] || fail "--next moved with nobody needing you: $(t display -p "#{pane_id}") $("$here/src/agents" --rows)"
 TMUX_PANE=$b "$here/src/agent-state" input </dev/null; TMUX_PANE=$d "$here/src/agent-state" input </dev/null
+# Grouped, an agent in your first group that needs nothing does not hide one that does.
+t set -g @agents_groups review \; set -p -t "$a" @agent_group review \; set -g @agents_group on \; select-pane -t "$a"
+"$here/src/agents" --next
+case "$(t display -p '#{pane_id}')" in "$b"|"$d") ;; *) fail "grouped --next missed the wait: $(t display -p '#{pane_id}')" ;; esac
+t set -gu @agents_groups \; set -pu -t "$a" @agent_group \; set -g @agents_group off \; switch-client -t "$w1" \; select-pane -t "$a"
 kill "$cc" 2>/dev/null || true
 TMUX_PANE=$c "$here/src/agent-state" clear </dev/null
 t source-file "$here/agents.tmux"
