@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format follows
 New entries are written by the release workflow from the conventional commit
 messages and PR titles merged since the previous release.
 
+## [0.30.0](https://github.com/willdah/tmux-agent-corral/compare/0.29.0...0.30.0) - 2026-12-30
+
+### Added
+
+- link the pull request an agent opens under its row
+
 ## [0.29.0](https://github.com/willdah/tmux-agent-corral/compare/0.28.0...0.29.0) - 2026-12-30
 
 ### Added
