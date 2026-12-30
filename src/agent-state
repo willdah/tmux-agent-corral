@@ -18,8 +18,9 @@
 #   @agent_name   a name given in the agents panel (n); cleared here too
 #   @agent_group  the group the panel's G put it in; kept here: it is the
 #                 pane's, so it outlives the agent
-#   @agent_dir, @agent_project
-#                 the panel's cached project lookup; cleared here too
+#   @agent_dir, @agent_project, @agent_stat
+#                 the panel's cached project lookup and diff stat; cleared
+#                 here too
 #   @agent_note   a line the panel shows under the row (note, or the wait
 #                 reason a hook's JSON gives as `input` comes in: its message, or
 #                 Codex's tool_input.description)
@@ -183,7 +184,7 @@ fi
 case "$state" in
   clear)
     tmux set -pu -t "$p" @agent \; set -pu -t "$p" @agent_state \; set -pu -t "$p" @agent_since \; \
-         set -pu -t "$p" @agent_name \; set -pu -t "$p" @agent_dir \; set -pu -t "$p" @agent_project \; \
+         set -pu -t "$p" @agent_name \; set -pu -t "$p" @agent_dir \; set -pu -t "$p" @agent_project \; set -pu -t "$p" @agent_stat \; \
          set -pu -t "$p" @agent_note \; set -pu -t "$p" @agent_note_auto \; set -pu -t "$p" @agent_screen \; \
          set -pu -t "$p" @agent_pr 2>/dev/null
     ;;

@@ -226,10 +226,14 @@ B=$'\033[1m' UB=$'\033[22m'
 # last time, else how to answer. The label names the group ($grp, ask's) the
 # agent starts in.
 step() {
-  local prompt="$1" note="$2" in="${grp:-}"; shift 2
+  local prompt="$1" note="$2" in="${grp:-}" keep=(); shift 2
   [ "${#in}" -le 24 ] || in="${in:0:23}…"
+  # From the panel, a step leaves its last frame up for the next one, or for
+  # the panel, to draw over: no blank frame between them. A bare terminal
+  # gets its screen back.
+  { [ "${stay:-}" != stay ] && [ -z "${AGENTS_POPUP:-}" ]; } || keep=(--no-clear)
   # shellcheck disable=SC2154   # palette sets the colours
-  fzf --ansi --layout=reverse --cycle --print-query --delimiter=$'\t' --with-nth=2.. \
+  fzf ${keep[@]+"${keep[@]}"} --ansi --layout=reverse --cycle --print-query --delimiter=$'\t' --with-nth=2.. \
     --border=rounded --border-label=" new agent${in:+ in $in} " --border-label-pos=3 \
     --info=hidden --pointer='▌' --gutter=' ' --prompt="$prompt" --header="$note" \
     --footer="$B${TEXT}↵$UB$DIM choose  $B$TEXT""esc$UB$DIM cancel$R" --footer-border=line \
