@@ -7,6 +7,16 @@ All notable changes to this project are documented here. The format follows
 New entries are written by the release workflow from the conventional commit
 messages and PR titles merged since the previous release.
 
+## [0.31.0](https://github.com/willdah/tmux-agent-corral/compare/0.30.0...0.31.0) - 2026-12-30
+
+### Added
+
+- open whole, answer at once, light only the keys that apply
+
+### Fixed
+
+- a cue's last frame no longer stops the list on bash 4 and 5
+
 ## [0.30.0](https://github.com/willdah/tmux-agent-corral/compare/0.29.0...0.30.0) - 2026-12-30
 
 ### Added
