@@ -280,7 +280,7 @@ done < <(FZF_COLUMNS=30 "$here/src/agents" --list)
 # full name, the list's hidden third field; ↵ on it untouched must not freeze
 # the title as a name.
 k() { FZF_INPUT_LABEL="$1" FZF_QUERY="${2:-}" AGENTS_ENTER=jump AGENTS_FOOTER=keys \
-  AGENTS_M=open-m AGENTS_N=open-n AGENTS_D=open-d AGENTS_G=open-g "$here/src/agents" --key "${@:3}"; }
+  AGENTS_M=open-m AGENTS_N=open-n AGENTS_D=open-d AGENTS_DG=open-dg AGENTS_G=open-g "$here/src/agents" --key "${@:3}"; }
 shown="$("$here/src/agents" --list | grep "^$b" | cut -f3)"; [ "$shown" = "Fix login" ] || fail "hidden name field: $shown"
 wm="$(t new-window -d -P -F '#{pane_id}' -t side: cat)"; TMUX_PANE=$wm "$here/src/agent-state" running </dev/null
 [ "$(k ' filter ' '' m "$wm")" = open-m ] && [ "$(k ' filter ' '' n "$b")" = open-n ] || fail "m/n did not open on an agent"
@@ -314,11 +314,14 @@ k ' rename · Fix login ' 'Fix it' enter "$b" 'Fix login' | grep -q 'renamed to 
 k ' rename · Fix it ' '' enter "$b" 'Fix it' | grep -q 'name reset' || fail "reset footer"
 [ -z "$(t show -pv -t "$b" @agent_name 2>/dev/null)" ] || fail "inline reset kept the name"
 # G puts an agent in a group of yours, on an agent's row only; a new name
-# joins @agents_groups at the end, an empty one takes the agent out.
+# joins @agents_groups at the end, an empty one takes the agent out. Grouping
+# the agent turns grouping on, so the list shows it.
 [ "$(k ' filter ' '' G "$b")" = open-g ] || fail "G did not open on an agent"
 [ -z "$(k ' filter ' '' G -work)" ] || fail "G opened on a heading"
 [ "$(k ' filter ' '' group X)" = ' group · X ' ] || fail "group label"
-k ' group · b ' $'\treview\n ' enter "$b" b | grep -q 'grouped in .*review.*; g shows groups' || fail "group footer, or no g hint with grouping off"
+t set -g @agents_group off
+k ' group · b ' $'\treview\n ' enter "$b" b | grep -q 'grouped in .*review' || fail "group footer"
+[ "$(t show -gv @agents_group)" = on ] || fail "G did not turn grouping on"
 [ "$(t show -pv -t "$b" @agent_group)" = review ] || fail "group not set, or not trimmed: $(t show -pv -t "$b" @agent_group)"
 [ "$(t show -gv @agents_groups)" = review ] || fail "new group not listed"
 k ' group · c ' 'feat x' enter "$c" c >/dev/null; k ' group · a ' review enter "$a" a >/dev/null
@@ -332,6 +335,40 @@ k ' group · gone ' x enter %99999 gone | grep -q 'not grouped: .*gone.* is gone
 # ↵ on an unchanged name puts a group dropped from the list back.
 t set -g @agents_groups 'feat x'; k ' group · b ' review enter "$b" b >/dev/null
 [ "$(t show -gv @agents_groups)" = 'feat x|review' ] || fail "an unchanged name did not re-add its group: $(t show -gv @agents_groups)"
+# G's footer lists your groups, cut to the panel; tab completes the name:
+# the first group it starts, in any case, then the next one, round again.
+[ "$(NO_COLOR=1 FZF_COLUMNS=60 k ' group · b ' '' gfoot | tr '\n' '~')" = '↵ group  tab next  empty ungroups  esc cancel~feat x · review' ] ||
+  fail "G's footer: $(NO_COLOR=1 FZF_COLUMNS=60 k ' group · b ' '' gfoot)"
+[ "$(NO_COLOR=1 FZF_COLUMNS=17 k ' group · b ' '' gfoot | sed -n 2p)" = 'feat x · …' ] || fail "G's footer not cut: $(NO_COLOR=1 FZF_COLUMNS=17 k ' group · b ' '' gfoot)"
+[ "$(k ' group · b ' '' tab)" = 'change-query:feat x' ] || fail "tab on an empty name: $(k ' group · b ' '' tab)"
+[ "$(k ' group · b ' RE tab)" = 'change-query:review' ] || fail "tab did not complete: $(k ' group · b ' RE tab)"
+[ "$(k ' group · b ' review tab)" = 'change-query:feat x' ] || fail "tab on a whole name did not move on: $(k ' group · b ' review tab)"
+[ -z "$(k ' group · b ' zzz tab)" ] && [ -z "$(k ' filter ' re tab)" ] && [ -z "$(k ' rename · b ' re tab)" ] || fail "tab completed no group's name, or outside G's field"
+t set -gu @agents_groups
+NO_COLOR=1 FZF_COLUMNS=60 k ' group · b ' '' gfoot | grep -q 'no groups yet' && [ -z "$(k ' group · b ' '' tab)" ] || fail "G's footer or tab with no groups"
+t set -g @agents_groups 'feat x|review'
+# On the heading of a group of yours n renames the group, on its agents too,
+# and onto another of yours merges the two; a session's heading stays n's.
+[ "$(k ' filter ' '' n -review)" = open-n ] || fail "n did not open on a group heading"
+[ "$(k ' filter ' '' rename review -review)" = ' rename group · review ' ] || fail "group rename label: $(k ' filter ' '' rename review -review)"
+[ "$(k ' filter ' '' rename work -work)" = ' rename · work ' ] || fail "a session's rename label says group"
+[ "$(k ' rename group · review ' review enter -review review)$(k ' rename group · review ' '' enter -review review)" = change-footer:keyschange-footer:keys ] ||
+  fail "an untouched or empty group rename did something"
+k ' rename group · review ' 'a|b' enter -review review | grep -q 'not renamed: .*|' || fail "a group renamed to a name with |"
+k ' rename group · review ' triage enter -review review | grep -q 'renamed to .*triage' || fail "group rename footer"
+[ "$(t show -gv @agents_groups)|$(t show -pv -t "$b" @agent_group)" = 'feat x|triage|triage' ] || fail "group not renamed: $(t show -gv @agents_groups)|$(t show -pv -t "$b" @agent_group)"
+k ' rename group · gone ' x enter -gone gone | grep -q 'not renamed: .*no such group' || fail "rename of a group that is none of yours"
+k ' rename group · triage ' 'feat x' enter -triage triage >/dev/null
+[ "$(t show -gv @agents_groups)|$(t show -pv -t "$b" @agent_group)" = 'feat x|feat x' ] || fail "groups not merged: $(t show -gv @agents_groups)|$(t show -pv -t "$b" @agent_group)"
+# x on it asks, then removes the group: its agents stay, in none.
+[ "$(k ' filter ' '' d '-feat x')" = open-dg ] || fail "x did not ask on a group heading"
+NO_COLOR=1 k ' filter ' '' kill 'feat x' '-feat x' | grep -q '^ remove group · feat x $' || fail "remove group label"
+[ "$(k ' remove group · feat x ' n enter '-feat x' 'feat x')" = change-footer:keys ] && [ "$(t show -gv @agents_groups)" = 'feat x' ] || fail "a typed n removed the group"
+k ' remove group · feat x ' '' enter '-feat x' 'feat x' | grep -q 'removed group .*feat x.*its agents stay' || fail "remove group footer"
+[ -z "$(t show -gv @agents_groups)$(t show -pv -t "$b" @agent_group 2>/dev/null)$(t show -pv -t "$c" @agent_group 2>/dev/null)" ] || fail "group not removed, or its agents kept it"
+[ -n "$(t display -p -t "$b" '#{@agent_state}')" ] || fail "removing a group took its agents"
+k ' remove group · feat x ' '' enter '-feat x' 'feat x' | grep -q 'not removed' || fail "removing a gone group claimed success"
+t set -g @agents_groups 'feat x|review' \; set -p -t "$b" @agent_group review \; set -p -t "$c" @agent_group 'feat x'
 # Membership outlives the agent, not the pane.
 TMUX_PANE=$c "$here/src/agent-state" clear </dev/null; TMUX_PANE=$c "$here/src/agent-state" done </dev/null
 [ "$(t show -pv -t "$c" @agent_group)" = 'feat x' ] || fail "clear took the group"
@@ -1008,6 +1045,18 @@ new --dir "$proj" --agent no-such-agent 2>/dev/null && fail "agents-new took a m
 # A raw command can carry its own arguments.
 nr="$(new --dir "$proj" --agent "$tmp/bin/claude --flag" --prompt go)" || fail "agents-new took no command with arguments"
 said "$nr" 'ran:claude[--flag][--][go]'
+# --group starts the agent in a group of yours, made when new. The panel's c
+# does that from the row it is on (--group-of): grouped, a group's heading or
+# an agent in one.
+ng="$(new --dir "$proj" --session side --group ' triage ' --agent "$tmp/bin/claude")" || fail "agents-new --group failed"
+[ "$(t show -pv -t "$ng" @agent_group)|$(t show -gv @agents_groups)" = 'triage|triage' ] || fail "--group: $(t show -pv -t "$ng" @agent_group)|$(t show -gv @agents_groups)"
+new --dir "$proj" --session side --group 'a|b' --agent "$tmp/bin/claude" 2>/dev/null && fail "agents-new took a group name with |"
+t set -g @agents_group on
+[ "$(new --group-of -triage)|$(new --group-of "$ng")|$(new --group-of -work)|$(new --group-of "$a")|$(new --group-of -)" = 'triage|triage|||' ] ||
+  fail "--group-of: $(new --group-of -triage)|$(new --group-of "$ng")|$(new --group-of -work)|$(new --group-of "$a")|$(new --group-of -)"
+t set -g @agents_group off
+[ -z "$(new --group-of -triage)" ] || fail "--group-of named a group with grouping off"
+t set -gu @agents_groups; t kill-pane -t "$ng"
 # Launch profiles: @agents_launch_<name> is a command, its harness the first
 # word naming one; empty hides one, as does a command not on PATH. The
 # default leads, then its harness's others, then the other harnesses', then

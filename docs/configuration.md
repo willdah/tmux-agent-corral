@@ -25,7 +25,7 @@ A colour is `colourN` (0 to 255), `#rrggbb`, or one of the 16 names (`red`, `bri
 
 `set -g @agents_group on` starts the panel grouped (`g` toggles it): your groups first, then the other agents under their tmux session, the session with the most urgent agent first.
 
-`@agents_groups` lists your groups, `|`-separated, in the order the panel shows them; a group with no agents still shows. `G` in the panel puts an agent in one, adding a new name at the end. The list lives in tmux, so it goes when the tmux server does; to keep it, seed it before the `source-file` line: `set -g @agents_groups "review|feature|background"`. A group named like a tmux session shares its heading with that session's agents. An agent whose group is not in the list sits under its session and keeps its group.
+`@agents_groups` lists your groups, `|`-separated, in the order the panel shows them; a group with no agents still shows. `G` in the panel puts an agent in one, adding a new name at the end, and turns grouping on. On a group's heading, `n` renames the group, `x` removes it (its agents stay) and `c` starts a new agent in it. The list lives in tmux, so it goes when the tmux server does; to keep it, seed it before the `source-file` line: `set -g @agents_groups "review|feature|background"`. A group named like a tmux session shares its heading with that session's agents. An agent whose group is not in the list sits under its session and keeps its group.
 
 `set -g @agents_hide_idle on` leaves idle agents out of the panel's list (`i` toggles it). They still count in the summary and the group headings, a session with nothing else goes (your own groups stay), and `agents --rows` still lists them all.
 

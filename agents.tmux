@@ -82,7 +82,8 @@ set -goq @agents_group off
 
 # Your own groups, '|'-separated, which come first when grouped, in this
 # order, empty ones too. G in the panel puts an agent in one (a new name
-# joins the end). Seed it here to have them after a tmux restart.
+# joins the end); on a group's heading n renames it, x removes it and c
+# starts an agent in it. Seed it here to have them after a tmux restart.
 set -goq @agents_groups ""
 
 # The panel leaves idle agents out of its list when this is on (they still

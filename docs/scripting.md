@@ -35,11 +35,11 @@ agent-state prompt %7 "run the tests and fix what breaks" && agent-state wait %7
 `agents-new` starts one without asking, and prints its pane, so a script can start a peer and hand it work:
 
 ```sh
-agents-new --dir DIR [--branch BRANCH] [--session SESSION] [--agent AGENT] [--prompt TEXT]
+agents-new --dir DIR [--branch BRANCH] [--session SESSION] [--group GROUP] [--agent AGENT] [--prompt TEXT]
 p=$(agents-new --dir ~/src/app --branch fix/flaky --agent claude --prompt "find and fix the flaky test") && agent-state wait "$p"
 ```
 
-`--branch` makes or reuses a worktree as [`c`](new-agents.md) does. `--session` adds the window to that session, making it if there is none, or `--session new` gives it a session of its own; without it the window joins the caller's session (outside tmux, a new one). `AGENT` names a launch profile, else is a command of its own (`--agent "claude --model opus"`); without it, the default profile. It's typed into the session's shell with the prompt as its last argument (Copilot's and Gemini's with `-i`). `agents-new --profiles` lists the profiles `c` offers, in its order: name, harness, command, tab-separated.
+`--branch` makes or reuses a worktree as [`c`](new-agents.md) does. `--session` adds the window to that session, making it if there is none, or `--session new` gives it a session of its own; without it the window joins the caller's session (outside tmux, a new one). `--group` starts it in a group of yours, as the panel's `G` puts it there: a new name makes the group; `agents --regroup PANE [NAME]` does the same for an agent that is running, and without `NAME` takes it out of its group. `AGENT` names a launch profile, else is a command of its own (`--agent "claude --model opus"`); without it, the default profile. It's typed into the session's shell with the prompt as its last argument (Copilot's and Gemini's with `-i`). `agents-new --profiles` lists the profiles `c` offers, in its order: name, harness, command, tab-separated.
 
 ## Find a pane
 
