@@ -564,7 +564,7 @@ list() {
 
   # The cues in play, as id=state:frame between separators (see keep); each
   # goes back a frame on, until it is through.
-  local cues='' cue
+  local cues='' cue=''
   if [ -n "${NUL:-}" ] && [ -s "${AGENTS_STATE:-}/cue" ]; then
     while read -r id st n; do
       [ -z "$AMBER" ] || cues+="$US$id=$st:$n"
