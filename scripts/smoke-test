@@ -150,6 +150,23 @@ TMUX_PANE=$c "$here/src/agent-state" input codex <<<'{"tool_input":{"command":"m
 [ "$(t display -p -t "$c" '#{@agent_note}')" = 'run make?' ] || fail "codex hook note: $(t display -p -t "$c" '#{@agent_note}')"
 TMUX_PANE=$c "$here/src/agent-state" input <<<"$ask"; TMUX_PANE=$c "$here/src/agent-state" clear </dev/null
 [ -z "$(t display -p -t "$c" '#{@agent_note}#{@agent_note_auto}')" ] || fail "clear kept the note"
+# A pull request: the tool call that creates one leaves its URL on the pane,
+# and the row links it on the line under it, before the note. A URL some other
+# call came back with is not the agent's; the next one made replaces it (here
+# through Copilot's field names, already working); clear drops it.
+TMUX_PANE=$c "$here/src/agent-state" running <<<'{"tool_name":"Bash","tool_input":{"command":"gh pr list"},"tool_response":{"stdout":"https://github.com/o/r/pull/7\n"}}'
+[ -z "$(t display -p -t "$c" '#{@agent_pr}')" ] || fail "a listed pull request read as the agent's: $(t display -p -t "$c" '#{@agent_pr}')"
+TMUX_PANE=$c "$here/src/agent-state" running <<<'{"tool_name":"Bash","tool_input":{"command":"tea pulls create --head x"},"tool_response":{"stdout":"see https://git.example.com/o/r/pulls/12\ndone"}}'
+[ "$(t display -p -t "$c" '#{@agent_pr}')" = https://git.example.com/o/r/pulls/12 ] || fail "pull request not kept: $(t display -p -t "$c" '#{@agent_pr}')"
+TMUX_PANE=$c "$here/src/agent-state" running copilot <<<'{"toolName":"bash","toolArgs":"{\"command\":\"gh pr create --fill\"}","toolResult":{"textResultForLlm":"https://github.com/o/r/pull/13"}}'
+"$here/src/agent-state" note "$c" 'in review'
+case "$(NO_COLOR=1 "$here/src/agents" --list0 | tr '\0' '\n' | grep -A1 "^$c" | sed -n 2p)" in
+  $'      \033]8;;https://github.com/o/r/pull/13\033\\\033[4mPR #13\033[24m\033]8;;\033\\  in review'*) ;;
+  *) fail "pull request line: $(NO_COLOR=1 "$here/src/agents" --list0 | tr '\0' '\n' | grep -A1 "^$c" | od -c)" ;;
+esac
+[ "$("$here/src/agents" --rows | awk -F'\t' -v p="$c" '$3 == p { print NF, $9 }')" = '9 in review' ] || fail "a pull request changed the --rows record"
+TMUX_PANE=$c "$here/src/agent-state" clear </dev/null
+[ -z "$(t display -p -t "$c" '#{@agent_pr}')" ] || fail "clear kept the pull request"
 TMUX_PANE=$c "$here/src/agent-state" done </dev/null
 # Grouped: a heading per session, the session with the most urgent row first
 # (b and d wait from the same second, so either), each in the usual order; an untitled row names its directory, not the

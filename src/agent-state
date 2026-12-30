@@ -26,6 +26,11 @@
 #   @agent_note_auto
 #                 set when that note came from a hook: it goes as the pane
 #                 leaves input. A note from `note` stays until changed
+#   @agent_pr    the pull request the agent opened: its URL, read from the
+#                 hook's JSON as a tool call that creates one (gh pr create,
+#                 tea pulls create, glab mr create, an MCP create_pull_request)
+#                 comes back with it. The panel links it under the row; the
+#                 last one stays until the agent ends
 #   @agent_screen sweep's record of a working Claude's screen, or a waiting
 #                 one's dialog and pane size: a hash and when it was first seen
 #   @agents_swept a global one: when sweep last ran
@@ -171,17 +176,29 @@ esac
 state="${1:-}"
 p="$TMUX_PANE"
 json=''
-if [ ! -t 0 ]; then   # drain hook JSON on stdin so the writer never blocks; input keeps its message
-  if [ "$state" = input ]; then json="$(cat 2>/dev/null)" || true; else cat >/dev/null 2>&1; fi
+if [ ! -t 0 ]; then   # drain hook JSON on stdin so the writer never blocks; input keeps its message, running its tool call
+  case "$state" in input|running) json="$(cat 2>/dev/null)" || true ;; *) cat >/dev/null 2>&1 ;; esac
 fi
 
 case "$state" in
   clear)
     tmux set -pu -t "$p" @agent \; set -pu -t "$p" @agent_state \; set -pu -t "$p" @agent_since \; \
          set -pu -t "$p" @agent_name \; set -pu -t "$p" @agent_dir \; set -pu -t "$p" @agent_project \; \
-         set -pu -t "$p" @agent_note \; set -pu -t "$p" @agent_note_auto \; set -pu -t "$p" @agent_screen 2>/dev/null
+         set -pu -t "$p" @agent_note \; set -pu -t "$p" @agent_note_auto \; set -pu -t "$p" @agent_screen \; \
+         set -pu -t "$p" @agent_pr 2>/dev/null
     ;;
   input|running|done|idle)
+    # A tool call that created a pull request came back with its URL: keep it
+    # (@agent_pr). Only a creating call's own result counts (its command, or
+    # an MCP tool's name), not a URL some file or listing held, and only URL
+    # characters, as the panel prints it in an escape. Copilot names the
+    # fields toolName, toolArgs and toolResult.
+    if [ "$state" = running ] && [[ "$json" == *create* ]] && pr="$(jq -r '
+        select([.tool_name, .toolName, .tool_input.command?, .toolArgs] | tostring | test("\\b(pr|pulls?|mr) create\\b|create_(pull|merge)_request"))
+        | [.tool_response, .toolResult] | tostring
+        | [scan("https?://[-A-Za-z0-9._~/:%]+/(?:pulls?|pullrequest|pull-requests|merge_requests)/[0-9]+")] | last // empty' <<<"$json" 2>/dev/null)" && [ -n "$pr" ]; then
+      tmux set -p -t "$p" @agent_pr "$pr" \; wait-for -S agents 2>/dev/null
+    fi
     # PostToolUse fires on every tool call; only a real change touches tmux,
     # so @agent_since keeps meaning "in this state since".
     IFS='|' read -r was auto note <<<"$(tmux display -p -t "$p" '#{@agent_state}|#{@agent_note_auto}|#{@agent_note}' 2>/dev/null)"
