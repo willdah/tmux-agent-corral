@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# agents-new [stay]
-# agents-new --dir DIR [--branch BRANCH] [--session SESSION] [--agent AGENT] [--prompt TEXT]
+# agents-new [stay] [--at ROW]
+# agents-new --dir DIR [--branch BRANCH] [--session SESSION] [--group GROUP] [--agent AGENT] [--prompt TEXT]
 #
 # Starts an agent in a new tmux window. The panel's c runs the first form,
 # which asks one thing at a time, in the panel's frame:
@@ -22,13 +22,17 @@
 #   prompt   a first prompt for the agent, or nothing
 #
 # then switches to the new window; with stay (the docked panel) the panel
-# follows and keeps focus. Esc cancels and goes back to the panel.
+# follows and keeps focus. Esc cancels and goes back to the panel. ROW is the
+# panel's row c was pressed on: with the panel grouped, on the heading of a
+# group of yours or on an agent in one, the new agent starts in that group
+# (see --group-of), and each step's label names it.
 #
 # The second form does the same without asking, for scripts and other
 # agents, and prints the new pane's id. --branch works as above. --session
 # names the session to add the window to, made when there is none, or new for
 # a session of its own; without it the window joins the caller's session
-# (outside tmux, a new one). AGENT names a profile, else is a command of its
+# (outside tmux, a new one). --group puts the agent in a group of yours, made
+# when new (the panel's G). AGENT names a profile, else is a command of its
 # own; without --agent it takes the default profile. The command is typed into
 # the window's shell, with the prompt as its last argument, after the flag its
 # harness's adapter names (copilot's and gemini's -i, else --).
@@ -37,6 +41,7 @@
 # -3... when that is taken.
 #
 #   agents-new --dirs       the folders the where step offers, one per line
+#   agents-new --group-of ROW  the group c on the panel's ROW starts an agent in, if any
 #   agents-new --profiles   the agent step's profiles, in its order: name,
 #                           harness (empty for none), command, tab-separated
 set -euo pipefail
@@ -101,11 +106,11 @@ worktree_for() {
   printf '%s' "$p"
 }
 
-# spawn DIR AGENT [TEXT] [SESSION]: a new window in DIR running AGENT, in
-# SESSION (made when there is none), or in a session of its own when SESSION
-# is empty; prints its pane.
+# spawn DIR AGENT [TEXT] [SESSION] [GROUP]: a new window in DIR running AGENT,
+# in SESSION (made when there is none), or in a session of its own when
+# SESSION is empty; in GROUP, if any. Prints its pane.
 spawn() {
-  local dir="$1" agent="$2" text="${3:-}" sess="${4:-}" base name n=1 cmd pane
+  local dir="$1" agent="$2" text="${3:-}" sess="${4:-}" grp="${5:-}" base name n=1 cmd pane
   base="${dir##*/}"; base="${base//[.:]/_}"; name="${base:-root}"
   cmd="$agent"
   if [ -n "$text" ]; then adapter "$(harness_of "$agent")" || true; cmd+=" $PROMPT $(sq "$text")"; fi
@@ -117,6 +122,8 @@ spawn() {
     fi
     pane="$(tmux new-session -d -s "$name" -c "$dir" -P -F '#{pane_id}')" || return 1
   fi
+  # The group is the pane's, so it is there before the agent's first hook lists it.
+  [ -z "$grp" ] || "$here/agents" --regroup "$pane" "$grp" >/dev/null
   # Typed into the window's shell rather than run as its command: the agent
   # gets your shell's setup, and the pane stays when it quits.
   tmux send-keys -t "$pane" -l -- "$cmd" \; send-keys -t "$pane" Enter
@@ -196,18 +203,34 @@ sessions() {
   printf '+\t%s+ new session%s\n' "$TEXT" "$R"
 }
 
+# group_of ROW: the group c on the panel's ROW starts an agent in: with the
+# panel grouped, the heading's (-<name>) or the agent's (a pane id), when it
+# is one of yours; else nothing.
+group_of() {
+  local g=''
+  [ "$(tmux show -gv @agents_group 2>/dev/null || true)" = on ] || return 0
+  case "${1:-}" in
+    (%*) g="$(tmux display -p -t "$1" '#{@agent_group}' 2>/dev/null || true)" ;;
+    (-?*) g="${1#-}" ;;
+  esac
+  [ -n "$g" ] || return 0
+  case "|$(tmux show -gv @agents_groups 2>/dev/null || true)|" in (*"|$g|"*) printf '%s' "$g" ;; esac
+}
+
 # The panel's palette, so a step looks like the panel it came from.
 palette
 B=$'\033[1m' UB=$'\033[22m'
 
 # step PROMPT NOTE [fzf args]: one question, its choices on stdin; prints the
 # query, then the chosen line. NOTE shows above the choices: what went wrong
-# last time, else how to answer.
+# last time, else how to answer. The label names the group ($grp, ask's) the
+# agent starts in.
 step() {
-  local prompt="$1" note="$2"; shift 2
+  local prompt="$1" note="$2" in="${grp:-}"; shift 2
+  [ "${#in}" -le 24 ] || in="${in:0:23}…"
   # shellcheck disable=SC2154   # palette sets the colours
   fzf --ansi --layout=reverse --cycle --print-query --delimiter=$'\t' --with-nth=2.. \
-    --border=rounded --border-label=' new agent ' --border-label-pos=3 \
+    --border=rounded --border-label=" new agent${in:+ in $in} " --border-label-pos=3 \
     --info=hidden --pointer='▌' --gutter=' ' --prompt="$prompt" --header="$note" \
     --footer="$B${TEXT}↵$UB$DIM choose  $B$TEXT""esc$UB$DIM cancel$R" --footer-border=line \
     --color="fg:$tc,bg:$bgc,fg+:255,bg+:236,hl:$bc,hl+:$bc" \
@@ -215,10 +238,11 @@ step() {
     --color="pointer:$bc,prompt:$bc,query:255" "$@"
 }
 
-# ask [stay]: the panel's c. Each answer is read off step's output: its first
-# line the query, its second the chosen row's first field.
+# ask [stay] [ROW]: the panel's c, on ROW. Each answer is read off step's
+# output: its first line the query, its second the chosen row's first field.
 ask() {
-  local stay="${1:-}" out rc q sel dir m agent cmd text note agents pane shown sess
+  local stay="${1:-}" out rc q sel dir m agent cmd text note agents pane shown sess grp
+  grp="$(group_of "${2:-}")"
   cancel() { [ "$stay" = stay ] || exec "$here/agents"; exit 0; }
   note="${DIM}a folder below, or type a path (/, ~ or .)$R"
   while :; do
@@ -273,18 +297,21 @@ ask() {
   [ "$rc" -le 1 ] || cancel
   text="$(sed -n 1p <<<"$out")"
 
-  pane="$(spawn "$dir" "$cmd" "$text" "$sess")" || die "could not start an agent in $dir"
+  pane="$(spawn "$dir" "$cmd" "$text" "$sess" "$grp")" || die "could not start an agent in $dir"
   "$here/agents" --jump "$pane" "$stay"
 }
 
 case "${1:-}" in
-  ''|stay) ask "${1:-}" ;;
+  ''|stay|--at)
+    stay=''; [ "${1:-}" != stay ] || { stay=stay; shift; }
+    ask "$stay" "${2:-}" ;;
   --dirs) dirs | cut -f1 ;;
+  --group-of) group_of "${2:-}" ;;
   --ls) folders "${2:-}" ;;
   --tab) tab "${2:-}" "${3:-}" ;;
   --profiles) profiles ;;
   --*)
-    dir='' branch='' agent='' text='' sess=''
+    dir='' branch='' agent='' text='' sess='' grp=''
     # The caller's session, unless told otherwise.
     [ -z "${TMUX_PANE:-}" ] || sess="$(tmux display -p -t "$TMUX_PANE" '#{session_name}' 2>/dev/null || true)"
     while [ $# -gt 0 ]; do
@@ -292,13 +319,15 @@ case "${1:-}" in
         --dir) dir="${2:-}" ;;
         --branch) branch="${2:-}" ;;
         --session) sess="${2:-}"; [ "$sess" != new ] || sess='' ;;
+        --group) grp="${2:-}" ;;
         --agent) agent="${2:-}" ;;
         --prompt) text="${2:-}" ;;
-        *) die "usage: $(basename "$0") --dir DIR [--branch BRANCH] [--session SESSION] [--agent AGENT] [--prompt TEXT]" ;;
+        *) die "usage: $(basename "$0") --dir DIR [--branch BRANCH] [--session SESSION] [--group GROUP] [--agent AGENT] [--prompt TEXT]" ;;
       esac
       shift 2 || die "$1 needs a value"
     done
     [ -n "$dir" ] || die "--dir is required"
+    case "$grp" in (*'|'*) die "a group name can't hold |" ;; esac
     dir="$(cd "$dir" 2>/dev/null && pwd -P)" || die "no such directory: $dir"
     if [ -n "$branch" ]; then
       m="$(mainof "$dir")" || die "$dir is not in a git repo, so it has no branches"
@@ -315,7 +344,7 @@ case "${1:-}" in
       fi
     fi
     runnable "$agent" || die "${agent%% *} not found"
-    spawn "$dir" "$agent" "$text" "$sess"
+    spawn "$dir" "$agent" "$text" "$sess" "$grp"
     ;;
-  *) die "usage: $(basename "$0") [stay] | --dir DIR [--branch BRANCH] [--session SESSION] [--agent AGENT] [--prompt TEXT]" ;;
+  *) die "usage: $(basename "$0") [stay] [--at ROW] | --dir DIR [--branch BRANCH] [--session SESSION] [--group GROUP] [--agent AGENT] [--prompt TEXT]" ;;
 esac

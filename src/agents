@@ -21,6 +21,7 @@
 #                     record leads each group and session: rank H, its counts
 #                     by rank in the state field, -<name> as id, the name in
 #                     the session field and, for a group of yours, field 10.
+#   agents --regroup PANE [NAME]  put PANE's agent in group NAME, made when new; none takes it out
 #   agents --diff PANE  the preview's diff view: PANE's repo against HEAD
 #   agents --next     jump to the agent that needs you (prefix + N), else say nobody does
 #   agents --click    bind a click on the status marks to the popup (agents.tmux runs it)
@@ -29,6 +30,8 @@
 # project, and the agent's note (agent-state note) on a dim line under it.
 #
 # Keys: ↵ jump · y approve · Y always · N deny · m message · s stop · n rename · G regroup · x remove · c new · / filter · g group · i idle · p preview · d diff · q hide · r refresh
+# On the heading of a group of yours, n renames the group, x removes it (its
+# agents stay) and c starts an agent in it, as c on one of its agents does.
 # (@agents_panel_key_<action> moves one; agents --keys lists them as set:
 # action, key, popup hint, dock hint).
 #
@@ -527,6 +530,8 @@ header() {
 # A row id is a pane id; the empty-state row uses "-". (fzf 0.74 hangs
 # tracking a row across a reload when its id field is empty.)
 is_pane() { case "${1:-}" in %*) return 0 ;; esac; return 1; }
+# heading ID: whether ID is the heading (-<name>) of a group of yours.
+heading() { case "${1:-}" in -?*) isgroup "${1#-}" && return 0 ;; esac; return 1; }
 
 # With "stay" (the docked panel), the panel moves to the agent's window in the
 # same tmux call as the switch, so the switch hooks find it already there and
@@ -650,18 +655,60 @@ rename() {
   fi
 }
 
-# regroup PANE NAME: puts the agent in group NAME, which joins the end of
-# @agents_groups when new, or takes it out of its group when NAME is empty.
-# Tabs and newlines turn into spaces; a | (the list's separator) refuses, as
-# does a gone pane, saying why on stderr. Prints the name it set.
-regroup() {
-  local n="${2:-}" gs; n="${n//[$'\t\n\r\037']/ }"
+# groupname NAME: NAME as a group's: tabs and newlines turn into spaces, the
+# ends are trimmed. A | (the list's separator) refuses, saying so on stderr.
+groupname() {
+  local n="${1:-}"; n="${n//[$'\t\n\r\037']/ }"
   n="${n#"${n%%[! ]*}"}"; n="${n%"${n##*[! ]}"}"
   case "$n" in (*'|'*) echo "a group name can't hold |" >&2; return 1 ;; esac
+  printf '%s' "$n"
+}
+
+# groups: sets gnames, your groups in order (@agents_groups, less empty names).
+groups() {
+  local a=() g
+  IFS='|' read -r -a a <<<"$(tmux show -gv @agents_groups 2>/dev/null || true)"
+  gnames=()
+  for g in ${a[@]+"${a[@]}"}; do [ -z "$g" ] || gnames+=("$g"); done
+}
+
+# isgroup NAME: whether NAME is one of your groups.
+isgroup() {
+  [ -n "${1:-}" ] || return 1
+  case "|$(tmux show -gv @agents_groups 2>/dev/null || true)|" in (*"|$1|"*) return 0 ;; esac
+  return 1
+}
+
+# regroup PANE NAME: puts the agent in group NAME, which joins the end of
+# @agents_groups when new, or takes it out of its group when NAME is empty.
+# A bad name (see groupname) refuses, as does a gone pane, saying why on
+# stderr. Prints the name it set.
+regroup() {
+  local n
+  n="$(groupname "${2:-}")" || return 1
   [ -n "$n" ] || { tmux set -pu -t "$1" @agent_group; return; }
   tmux set -p -t "$1" @agent_group "$n" || return
-  gs="$(tmux show -gv @agents_groups 2>/dev/null || true)"
-  case "|$gs|" in (*"|$n|"*) ;; (*) tmux set -g @agents_groups "${gs:+$gs|}$n" ;; esac
+  isgroup "$n" || { groups; gnames+=("$n"); (IFS='|'; tmux set -g @agents_groups "${gnames[*]}"); }
+  printf '%s' "$n"
+}
+
+# group_set OLD [NEW]: renames your group OLD to NEW, in @agents_groups, where
+# it keeps its place, and on every pane in it; when NEW is another of yours
+# the two merge. Without NEW the group goes: its agents stay, in none. Prints
+# NEW. Fails, saying why on stderr, on a bad NEW or when OLD is no group of yours.
+group_set() {
+  local n g id out=()
+  n="$(groupname "${2:-}")" || return 1
+  isgroup "${1:-}" || { echo "no such group: ${1:-}" >&2; return 1; }
+  groups
+  for g in "${gnames[@]}"; do
+    [ "$g" != "$1" ] || g=$n
+    [ -z "$g" ] || case "|$(IFS='|'; printf '%s' "${out[*]-}")|" in (*"|$g|"*) ;; (*) out+=("$g") ;; esac
+  done
+  tmux list-panes -a -F "#{pane_id}${US}#{@agent_group}" | sed "s/\\\\037/$US/g" | while IFS="$US" read -r id g; do
+    [ "$g" != "$1" ] || if [ -n "$n" ]; then tmux set -p -t "$id" @agent_group "$n"; else tmux set -pu -t "$id" @agent_group; fi
+  done
+  (IFS='|'; tmux set -g @agents_groups "${out[*]-}")
   printf '%s' "$n"
 }
 
@@ -729,11 +776,17 @@ slash() {
 # the panel never leaves the screen. fzf runs key for each step ($AGENTS_* set
 # by panel):
 #   key m|n|G PANE [SHOWN]  open the field, on an agent's row only; n also
-#                           on a group heading, to rename its session. m
+#                           on a heading, to rename its group if it is one
+#                           of yours, else its session. m
 #                           refuses an agent waiting on you, in the footer
-#   key message|rename|group SHOWN  the field's label, naming the agent, cut for the dock
-#   key d PANE              ask, in the input field, before removing an agent's pane
-#   key kill SHOWN          its amber label, naming the agent, cut for the dock
+#   key message|rename|group SHOWN [ID]  the field's label, naming the agent, cut for
+#                           the dock; with a group heading's ID, rename group
+#   key gfoot               G's footer: its keys over your groups' names
+#   key tab                 in G's field, complete the name: the first group it
+#                           starts, or after a whole name the next group
+#   key d ID                ask, in the input field, before removing an agent's
+#                           pane, or a group of yours on its heading
+#   key kill SHOWN [ID]     its amber label, naming the agent or group, cut for the dock
 #   key wt                  the label for the worktree question that may follow
 #   key change              a key typed in either remove question: y or Y answers as ↵,
 #                           n or N as esc, any other is wiped
@@ -763,11 +816,34 @@ key() {
                           else printf '%s' "$AGENTS_N"; return; fi ;;
     G:*)                  is_pane "${2:-}" || return 0
                           printf '%s' "$AGENTS_G"; return ;;
-    d:*)                  is_pane "${2:-}" || return 0
-                          printf '%s' "$AGENTS_D"; return ;;
-    kill:*)               local n="${2:-}"; [ "${#n}" -le 24 ] || n="${n:0:23}…"
-                          printf ' %sremove · %s%s ' "$AMBER" "$n" "$R"
+    d:*)                  if is_pane "${2:-}"; then printf '%s' "$AGENTS_D"
+                          elif heading "${2:-}"; then printf '%s' "$AGENTS_DG"; fi
+                          return 0 ;;
+    kill:*)               local n="${2:-}" w=remove; [ "${#n}" -le 24 ] || n="${n:0:23}…"
+                          ! heading "${3:-}" || w='remove group'
+                          printf ' %s%s · %s%s ' "$AMBER" "$w" "$n" "$R"
                           return ;;
+    gfoot:*)              local g s='' cols
+                          groups; panel_cols
+                          for g in ${gnames[@]+"${gnames[@]}"}; do s+="${s:+ · }$g"; done
+                          [ "${#s}" -le "$cols" ] || s="${s:0:cols-1}…"
+                          printf '%s↵ group  %sempty ungroups  esc cancel\n' "$DIM" "${s:+tab next  }"
+                          if [ -n "$s" ]; then printf '%s%s%s' "$TEXT" "$s" "$R"
+                          else printf 'no groups yet: a new name makes one%s' "$R"; fi
+                          return ;;
+    tab:' group · '*)     local g i=0 hit=''
+                          groups
+                          for g in ${gnames[@]+"${gnames[@]}"}; do
+                            i=$(( i + 1 ))
+                            [ "$g" != "$FZF_QUERY" ] || { hit="${gnames[i % ${#gnames[@]}]}"; break; }
+                          done
+                          shopt -s nocasematch
+                          [ -n "$hit" ] || for g in ${gnames[@]+"${gnames[@]}"}; do
+                            [[ "$g" == "$FZF_QUERY"* ]] && { hit=$g; break; }
+                          done
+                          [ -z "$hit" ] || printf 'change-query:%s' "$hit"
+                          return 0 ;;
+    tab:*)                return 0 ;;
     wt:*)                 local wt; read -r wt 2>/dev/null <"$AGENTS_STATE/ask" || return 0
                           printf ' %sremove worktree · %s%s ' "$AMBER" "${wt##*/}" "$R"; return ;;
     # A [Y/n] question takes one key, through the ↵ and esc binds; the
@@ -782,8 +858,9 @@ key() {
     # Two quick answers post two: only the first finds the question open.
     answer:' remove'*)    printf 'trigger(%s)' "$2"; return ;;
     change:*|answer:*)    return 0 ;;
-    message:*|rename:*|group:*) local n="${2:-}"; [ "${#n}" -le 24 ] || n="${n:0:23}…"
-                          printf ' %s · %s ' "$1" "$n"
+    message:*|rename:*|group:*) local n="${2:-}" w="$1"; [ "${#n}" -le 24 ] || n="${n:0:23}…"
+                          [ "$1" != rename ] || ! heading "${3:-}" || w='rename group'
+                          printf ' %s · %s ' "$w" "$n"
                           return ;;
     'enter: message · '*) if [ -z "$FZF_QUERY" ]; then :
                           elif waiting "$2"; then did="${AMBER}✗${R} not sent: $TEXT$3$R is waiting on you; answer it first"
@@ -798,18 +875,26 @@ key() {
                           elif ! rename "$2" "$FZF_QUERY" 2>/dev/null; then did="${AMBER}✗${R} not renamed: $TEXT$3$R is gone"
                           elif [ -n "$FZF_QUERY" ]; then did="${GREEN}✓${R} renamed to $TEXT$FZF_QUERY"
                           else did="${GREEN}✓${R} name reset"; fi ;;
-    'enter: group · '*)   local out k
+    'enter: rename group · '*) local out
+                          if [ -z "$FZF_QUERY" ] || [ "$FZF_QUERY" = "$3" ]; then :
+                          elif out="$(group_set "$3" "$FZF_QUERY" 2>&1)"; then did="${GREEN}✓${R} renamed to $TEXT$out"
+                          else did="${AMBER}✗${R} not renamed: $TEXT$out"; fi ;;
+    'enter: group · '*)   local out
                           # Empty on an ungrouped agent is a cancel; any name goes to regroup,
                           # which puts a group dropped from the list back.
                           if [ -z "$FZF_QUERY$(tmux display -p -t "$2" '#{@agent_group}' 2>/dev/null)" ]; then :
                           elif out="$(regroup "$2" "$FZF_QUERY" 2>&1)"; then
                             if [ -n "$out" ]; then did="${GREEN}✓${R} grouped in $TEXT$out"
-                              # Grouping off, the list shows no sign of it: say how to see it.
+                              # Grouping off, the list would show no sign of it: turn it on, in every panel.
                               [ "$(tmux show -gv @agents_group 2>/dev/null)" = on ] ||
-                                { k="$(keymap | awk '$1 == "group" { print $2 }')"; did+="$R$DIM${k:+; $k shows groups}"; }
+                                tmux set -g @agents_group on \; wait-for -S agents
                             else did="${GREEN}✓${R} ungrouped $TEXT$3"; fi
                           elif [[ "$FZF_QUERY" == *'|'* ]]; then did="${AMBER}✗${R} not grouped: $TEXT$out"
                           else did="${AMBER}✗${R} not grouped: $TEXT$3$R is gone"; fi ;;
+    'enter: remove group · '*)
+                          if [ -n "$FZF_QUERY" ]; then :   # as below: typed before the label landed
+                          elif group_set "${3:-}" >/dev/null 2>&1; then did="${GREEN}✓${R} removed group $TEXT$3$R$DIM; its agents stay"
+                          else did="${AMBER}✗${R} not removed: $TEXT$3$R is no group of yours"; fi ;;
     'enter: remove · '*)  local dir wt; dir="$(tmux display -p -t "${2:-}" '#{pane_current_path}' 2>/dev/null)"
                           # The question wipes what it doesn't take, so a query here is one
                           # typed before its label landed: keep the pane.
@@ -929,13 +1014,13 @@ panel() {
   if [ "$watch" = watch ]; then
     start="execute-silent(tmux set -p -t \$TMUX_PANE @agents_state \$AGENTS_STATE)+"
     enter="execute-silent($self --jump {1} stay)"
-    new="execute(${self%/*}/agents-new stay)+track-current+reload-sync($self --list0)"
+    new="execute(${self%/*}/agents-new stay --at {1})+track-current+reload-sync($self --list0)"
     preview='down,40%,follow,border-rounded'
     hint_col=3
   else
     export AGENTS_SIDE=1
     enter="become($self --jump {1})"
-    new="become(${self%/*}/agents-new)"
+    new="become(${self%/*}/agents-new --at {1})"
     preview='right,55%,follow,border-rounded'
   fi
   AGENTS_STATE="$(mktemp -d "${TMPDIR:-/tmp}/agent-corral.XXXXXX")"
@@ -1004,9 +1089,10 @@ panel() {
   local close="+clear-query+enable-search+hide-input+change-prompt(⌕ )+change-input-label( filter )+rebind($lock)+track-current+reload-sync($self --list0)"
   export AGENTS_ENTER="$enter" AGENTS_FOOTER="${footer%  }" \
     AGENTS_M="$open+change-footer(${DIM}↵ send  esc cancel${R})+bg-transform-input-label($self --key message {3})+change-query()" \
-    AGENTS_N="$open+change-footer(${DIM}↵ rename  esc cancel${R})+bg-transform-input-label($self --key rename {3})+transform-query(printf %s {3})" \
-    AGENTS_G="$open+change-footer(${DIM}↵ group  empty ungroups  esc cancel${R})+bg-transform-input-label($self --key group {3})+transform-query(tmux display -p -t {1} '#{@agent_group}')" \
+    AGENTS_N="$open+change-footer(${DIM}↵ rename  esc cancel${R})+bg-transform-input-label($self --key rename {3} {1})+transform-query(printf %s {3})" \
+    AGENTS_G="$open+transform-footer($self --key gfoot)+bg-transform-input-label($self --key group {3})+transform-query(tmux display -p -t {1} '#{@agent_group}')" \
     AGENTS_D="$ask+change-footer($yes)+bg-transform-input-label($self --key kill {3})" \
+    AGENTS_DG="$ask+change-footer($yes$DIM  its agents stay$R)+bg-transform-input-label($self --key kill {3} {1})" \
     AGENTS_W="$ask+transform-footer($self --key remove)+bg-transform-input-label($self --key wt)"
 
   # The first list loads through reload so it, too, sees $FZF_COLUMNS.
@@ -1036,6 +1122,7 @@ panel() {
     --bind="esc:transform($self --key esc)$close" \
     --bind="change:transform($self --key change)" \
     --bind="/:transform($self --key slash)+transform($self --key shut)" \
+    --bind="tab:transform($self --key tab)" \
     ${binds[@]+"${binds[@]}"} \
     >/dev/null || true
   # Wake this panel's waiter so it sees fzf gone and exits now, not on the
@@ -1078,6 +1165,7 @@ case "${1:-}" in
   --interrupt) interrupt "${2:-}" ;;
   --message)   shift; message "$@" ;;
   --rename)    shift; rename "$@" ;;
+  --regroup)   shift; regroup "$@" ;;
   --key)       shift; key "$@" ;;
   # g: flip grouping, and wake every open panel so popup and dock agree.
   --group)     tmux set -gF @agents_group '#{?#{==:#{@agents_group},on},off,on}' \; wait-for -S agents ;;

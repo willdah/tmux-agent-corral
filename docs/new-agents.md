@@ -12,4 +12,6 @@
 
 The agent starts in a new window named after its folder (a new session is named after it too), and you land on it (the docked panel follows). `esc` at any step goes back to the panel.
 
+With the panel grouped (`g`), `c` on the heading of a group of yours, or on an agent in one, starts the new agent in that group: each step's label says `new agent in <group>`, and the agent shows under that heading. Anywhere else it starts in no group; `G` puts it in one.
+
 To do the same from a script, without the questions, see [`agents-new`](scripting.md#start-an-agent).
