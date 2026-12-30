@@ -9,4 +9,5 @@
 - Interrupting Gemini with Escape fires no hook, so it shows `●` until your next prompt; `s` in the panel marks it idle as it interrupts. Codex's Escape fires its `Interrupt` hook, which marks it idle.
 - Gemini runs hooks only in a folder you have trusted, so in any other it reports nothing.
 - Pi has no permission prompts of its own, so its `▲` only shows while an extension asks you something.
+- A row links a pull request only when the agent's hook reported the call that made it: `gh pr create`, `tea pulls create`, `glab mr create` and the like, or an MCP `create_pull_request` tool, coming back with the URL. One opened any other way (the web, a script the agent ran) isn't seen, and Pi's extension reports no tool calls. The row keeps the last one, until the agent ends. The link is an OSC 8 hyperlink, so the terminal has to follow those, and tmux has to know it does (`hyperlinks` in the client's `#{client_termfeatures}`); `tmux display -p -t PANE '#{@agent_pr}'` prints the URL anywhere.
 - With two terminals attached, the docked panel follows whichever one switched windows last.

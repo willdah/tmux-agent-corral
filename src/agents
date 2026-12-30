@@ -26,7 +26,9 @@
 #   agents --click    bind a click on the status marks to the popup (agents.tmux runs it)
 #
 # A row shows its repo's changes against HEAD (+added-removed lines) after the
-# project, and the agent's note (agent-state note) on a dim line under it.
+# project, and on a dim line under it the pull request the agent opened
+# (@agent_pr; a link where the terminal follows them) and the agent's note
+# (agent-state note).
 #
 # Keys: ↵ jump · y approve · Y always · N deny · m message · s stop · n rename · G regroup · x remove · c new · / filter · g group · i idle · p preview · d diff · q hide · r refresh
 # (@agents_panel_key_<action> moves one; agents --keys lists them as set:
@@ -253,7 +255,7 @@ US=$'\037'   # unit separator: unlike a tab, read keeps empty fields
 # below. It clears nothing: agents that died without a word stay listed until
 # `agent-state sweep`, which the panel runs on open and every 10s.
 rows() {
-  local fmt="#{pane_id}${US}#{@agent_state}${US}#{@agent_since}${US}#{@agent}${US}#{session_name}${US}#{pane_current_path}${US}#{@agent_dir}${US}#{@agent_project}${US}#{@agent_name}${US}#{@agent_note}${US}#{pane_title}${US}#{@agent_group}"
+  local fmt="#{pane_id}${US}#{@agent_state}${US}#{@agent_since}${US}#{@agent}${US}#{session_name}${US}#{pane_current_path}${US}#{@agent_dir}${US}#{@agent_project}${US}#{@agent_name}${US}#{@agent_note}${US}#{pane_title}${US}#{@agent_group}${US}#{@agent_pr}"
   local host="${HOSTNAME:-$(hostname)}" group groups='' fb keys=('-k1,1n' '-k2,2n') stats="$US" stat
   group="$(tmux show -gv @agents_group 2>/dev/null || true)"
   [ "$group" = on ] && { keys+=('-k8,8'); groups="$(tmux show -gv @agents_groups 2>/dev/null || true)"; }
@@ -261,7 +263,7 @@ rows() {
   # session's in the order its first (most urgent) row came, behind a heading
   # record: H, then the counts by rank; a group's carries its name in field 10.
   # tmux before 3.5 prints the separator as a literal \037; turn it back.
-  tmux list-panes -a -f '#{@agent_state}' -F "$fmt" | sed "s/\\\\037/$US/g" | while IFS="$US" read -r id st since agent sess dir pdir proj name note title grp; do
+  tmux list-panes -a -f '#{@agent_state}' -F "$fmt" | sed "s/\\\\037/$US/g" | while IFS="$US" read -r id st since agent sess dir pdir proj name note title grp pr; do
     # git runs once per pane and directory; the project then stays on the
     # pane until agent-state clears it with the rest. Only a git answer is
     # kept, so a failure (safe.directory, a repo made later) does not stick.
@@ -294,7 +296,7 @@ rows() {
     case "$title" in ("$host"|'Claude Code'|'GitHub Copilot') title= ;; esac
     # Under the session heading, an untitled row names its directory instead.
     fb="$sess"; [ "$group" = on ] && fb="${dir##*/}"
-    printf "%s${US}%s${US}%s${US}%s${US}%s${US}%s${US}%s${US}%s${US}%s${US}%s${US}%s\n" "$rank" "${since:-0}" "$id" "$st" "$agent" "$proj" "${name:-${title:-$fb}}" "$sess" "$note" "$grp" "$stat"
+    printf "%s${US}%s${US}%s${US}%s${US}%s${US}%s${US}%s${US}%s${US}%s${US}%s${US}%s${US}%s\n" "$rank" "${since:-0}" "$id" "$st" "$agent" "$proj" "${name:-${title:-$fb}}" "$sess" "$note" "$grp" "$stat" "$pr"
   done | sort -t"$US" "${keys[@]}" | if [ "$group" = on ]; then
     # Through the environment: awk would read escapes in a -v value.
     gs="$groups" awk -F"$US" -v OFS="$US" '
@@ -409,8 +411,8 @@ list() {
   hw=$(( hw - 1 ))
   [ "$hw" -ge 5 ] || hw=5
   printf -v bars '%*s' "$hw" ''; bars="${bars// /─}"
-  while IFS="$US" read -r rank since id st agent proj title sess note _ stat; do
-    local glyph col who ago where='' sc='' nl=''
+  while IFS="$US" read -r rank since id st agent proj title sess note _ stat pr; do
+    local glyph col who ago where='' sc='' nl='' prl='' nw=$(( cols - 6 ))
     if [ "$rank" = H ]; then
       read -r -a ns <<<"$st"
       counts='' cl=0
@@ -432,9 +434,16 @@ list() {
     esac
     [ "$pw" -gt 0 ] && { fit cell "$pw" "$proj"; where=" $DIM$cell$R"; }
     [ "$sw" -gt 0 ] && printf -v sc ' %s%*s%s' "$DIM" $(( sw - 1 )) "$stat" "$R"
-    # The note, a line of the row's own (the panel turns \037 into one),
-    # under the title, as wide as the panel lets it.
-    [ -z "$note" ] || [ "$cols" -lt 8 ] || { fit nl $(( cols - 6 )) "$note"; nl=$'\037'"      $DIM$nl$R"; }
+    # A line of the row's own (the panel turns \037 into one), under the
+    # title: the pull request the agent opened, by number, an OSC 8 link to it
+    # (underlined: the link's sign, so NO_COLOR keeps it), then the note, as
+    # wide as the panel lets it.
+    if [ -n "$pr" ]; then
+      prl="PR #${pr##*/}"; nw=$(( nw - ${#prl} - 2 ))
+      prl=$'\033]8;;'"$pr"$'\033\\'"$DIM"$'\033[4m'"$prl"$'\033[24m'"$R"$'\033]8;;\033\\'
+    fi
+    [ -z "$note" ] || [ "$nw" -lt 2 ] || { fit nl "$nw" "$note"; nl="${prl:+  }$DIM$nl$R"; }
+    [ -z "$prl$nl" ] || nl=$'\037'"      $prl$nl"
     badge who "$agent"
     fit cell "$tw" "$title"; age ago "$since"
     if [ "$st" = running ] && [ -n "${AGENTS_STATE:-}" ]; then
