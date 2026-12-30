@@ -242,8 +242,21 @@ t set -p -t "$q" @agent_dir /elsewhere   # as if the agent had moved here from t
 q1="${qs# }"; q1="${q1%% *}"
 [ "$(NO_COLOR=1 "$here/src/agents" --diff "$q1")" = 'no changes' ] || fail "diff of a clean repo"
 NO_COLOR=1 "$here/src/agents" --list | grep "^$q1" | grep -q '+0' && fail "a clean repo's row shows a stat"
+# A folder with no file in it is no change either: the diff view lists none.
+mkdir "$tmp/repo/hollow"
+NO_COLOR=1 "$here/src/agents" --list | grep "^$q1" | grep -q '+0' && fail "an empty folder counts as a change"
+[ "$(t display -p -t "$q1" '#{@agent_stat}')" = - ] || fail "no changes not kept on the pane: $(t display -p -t "$q1" '#{@agent_stat}')"
 : >"$tmp/repo/new"
 NO_COLOR=1 "$here/src/agents" --list | grep "^$q1" | grep -q ' +0-0 ' || fail "an untracked file is no change"
+# The stat is kept on the pane, and the lists the panel waits on take the one
+# kept: git answers only a pane with none yet, and the panel's refresh loop.
+[ "$(t display -p -t "$q1" '#{@agent_stat}')" = +0-0 ] || fail "the stat is not kept on the pane: $(t display -p -t "$q1" '#{@agent_stat}')"
+t set -p -t "$q1" @agent_stat +9-9; mkdir "$tmp/kept"
+NO_COLOR=1 AGENTS_STATE="$tmp/kept" "$here/src/agents" --list0 | tr '\0' '\n' | grep "^$q1" | grep -q ' +9-9 ' || fail "the panel's list asked git"
+AGENTS_STATE="$tmp/kept" "$here/src/agents" --stage live
+[ "$(t display -p -t "$q1" '#{@agent_stat}')" = +0-0 ] || fail "the refresh loop did not ask git"
+t set -pu -t "$q1" @agent_stat
+NO_COLOR=1 AGENTS_STATE="$tmp/kept" "$here/src/agents" --list0 | tr '\0' '\n' | grep "^$q1" | grep -q ' +0-0 ' || fail "a pane with no stat kept went without one"
 printf 'a\nb\n' >"$tmp/repo/f"; g add f; g commit -q -m f
 printf 'a\nc\nd\n' >"$tmp/repo/f"
 dv="$(NO_COLOR=1 "$here/src/agents" --diff "$q1")"
@@ -354,7 +367,7 @@ t set -g @agents_groups 'feat x'; k ' group · b ' review enter "$b" b >/dev/nul
 [ "$(t show -gv @agents_groups)" = 'feat x|review' ] || fail "an unchanged name did not re-add its group: $(t show -gv @agents_groups)"
 # G's footer lists your groups, cut to the panel; tab completes the name:
 # the first group it starts, in any case, then the next one, round again.
-[ "$(NO_COLOR=1 FZF_COLUMNS=60 k ' group · b ' '' gfoot | tr '\n' '~')" = '↵ group  tab next  empty ungroups  esc cancel~feat x · review' ] ||
+[ "$(NO_COLOR=1 FZF_COLUMNS=60 k ' group · b ' '' gfoot | sed $'s/\033\\[[0-9;]*m//g' | tr '\n' '~')" = '↵ group  tab next  empty ↵ ungroup  esc cancel~feat x · review' ] ||
   fail "G's footer: $(NO_COLOR=1 FZF_COLUMNS=60 k ' group · b ' '' gfoot)"
 [ "$(NO_COLOR=1 FZF_COLUMNS=17 k ' group · b ' '' gfoot | sed -n 2p)" = 'feat x · …' ] || fail "G's footer not cut: $(NO_COLOR=1 FZF_COLUMNS=17 k ' group · b ' '' gfoot)"
 [ "$(k ' group · b ' '' tab)" = 'change-query:feat x' ] || fail "tab on an empty name: $(k ' group · b ' '' tab)"
@@ -526,6 +539,12 @@ for sum in '1 0 1 0 0 0' "1 1 2 1 0 $(date +%s)"; do
     [ $(( hc - 8 - lead - bw )) = "$lead" ] || fail "bar off centre at $hc ($sum): lead $lead, bar $bw"
   done
 done
+# The summary keeps its shape whether or not anyone waits, so the list under
+# it never moves: where the oldest wait would not fit, it is stacked for both.
+for sum in '1 0 1 0 0 0' "1 1 2 1 0 $(date +%s)"; do
+  echo "$sum" >"$tmp/st/sum"
+  [ "$(NO_COLOR=1 FZF_COLUMNS=67 AGENTS_STATE="$tmp/st" "$here/src/agents" --header | wc -l | tr -d ' ')" = 3 ] || fail "the summary changed shape ($sum)"
+done
 # Other harnesses: their badge shows, the title they give themselves doesn't.
 TMUX_PANE=$c "$here/src/agent-state" running copilot </dev/null
 t select-pane -t "$c" -T 'GitHub Copilot'
@@ -665,6 +684,56 @@ f="$(AGENTS_STATE="$tmp/tick" FZF_INPUT_STATE=hidden FZF_IDLE_TIME_MS=2000 "$her
 [ -n "$f" ] || fail "frames stayed held after a --list0 that never finished"
 AGENTS_STATE="$tmp/tick" "$here/src/agents" --list0 >/dev/null
 [ ! -e "$tmp/tick/listing" ] || fail "--list0 left frames held"
+# The keys box follows the cursor's row: the tick changes it when the row's
+# context does (waiting, working, a heading, the open filter), and leaves a
+# message up, noting the row for when it goes.
+pw="$(t new-window -d -P -F '#{pane_id}' -t side: cat)"; pr="$(t split-window -d -P -F '#{pane_id}' -t "$pw" cat)"
+TMUX_PANE=$pw "$here/src/agent-state" input </dev/null; TMUX_PANE=$pr "$here/src/agent-state" running </dev/null
+mkdir "$tmp/ctx"; AGENTS_STATE="$tmp/ctx" "$here/src/agents" --list0 >/dev/null
+[ ! -s "$tmp/ctx/cue" ] || fail "opening the panel cued a row: $(cat "$tmp/ctx/cue")"
+tk() { AGENTS_STATE="$tmp/ctx" AGENTS_FOOTER=all AGENTS_FOOT_input=in AGENTS_FOOT_running=run AGENTS_FOOT_head=head AGENTS_FOOT_filter=filter \
+  FZF_PROMPT='⌕ ' FZF_INPUT_STATE="${2:-hidden}" FZF_IDLE_TIME_MS=0 "$here/src/agents" --tick "$1"; }
+case "$(tk "$pw")" in 'change-footer(in)'*) ;; *) fail "the keys box did not follow a waiting row" ;; esac
+case "$(tk "$pw")" in *change-footer*) fail "the keys box changed under a row that had not" ;; esac
+case "$(tk "$pr")" in 'change-footer(run)'*) ;; *) fail "the keys box did not follow a working row" ;; esac
+case "$(tk -side)" in 'change-footer(head)'*) ;; *) fail "the keys box did not follow a heading" ;; esac
+case "$(tk "$pw" enabled)" in 'change-footer(filter)'*) ;; *) fail "the keys box did not follow the filter" ;; esac
+: >"$tmp/ctx/msg"
+case "$(tk "$pr")" in *change-footer*) fail "the tick took a message off the keys box" ;; esac
+[ "$(cat "$tmp/ctx/ctx")" = running ] || fail "the tick did not note the row under a message"
+rm "$tmp/ctx/msg"
+# y turns the row at once, where it is, and the counts with it, before
+# agent-state has told tmux; a key the agent can't take says why in the box.
+ky() { AGENTS_STATE="$tmp/ctx" AGENTS_FOOTER=all AGENTS_FOOT_running=run FZF_PROMPT='⌕ ' "$here/src/agents" --key "$@"; }
+read -r _ i0 r0 _ <"$tmp/ctx/sum"
+out="$(ky approve "$pw" waiter)"
+[ "$out" = "change-footer(run)+untrack-current+reload-sync($here/src/agents --frame)" ] || fail "y in the panel: $out"
+grep -q "^3"$'\037'"[0-9]*"$'\037'"$pw"$'\037'"running"$'\037' "$tmp/ctx/rows" || fail "y did not turn the row in place: $(tr '\037' '|' <"$tmp/ctx/rows")"
+read -r _ i1 r1 _ <"$tmp/ctx/sum"
+[ "$i1 $r1" = "$(( i0 - 1 )) $(( r0 + 1 ))" ] || fail "y did not move the counts: $i0 $r0 -> $i1 $r1"
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ "$(t display -p -t "$pw" '#{@agent_state}')" = running ] && break; sleep 0.3; done
+[ "$(t display -p -t "$pw" '#{@agent_state}')" = running ] || fail "y in the panel did not reach tmux"
+ky approve "$pw" waiter | grep -q "waiter.* isn't waiting on you" || fail "a second y did not say why not"
+[ -e "$tmp/ctx/msg" ] || fail "a refusal left no message up"
+[ -z "$(ky approve -side side)" ] || fail "y on a heading did something"
+case "$(ky interrupt "$pw" waiter)" in 'change-footer(all)+untrack-current'*) ;; *) fail "s in the panel" ;; esac
+grep -q "^2"$'\037'"[0-9]*"$'\037'"$pw"$'\037'"idle"$'\037' "$tmp/ctx/rows" || fail "s did not turn the row in place"
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ "$(t display -p -t "$pw" '#{@agent_state}')" = idle ] && break; sleep 0.3; done
+# An agent that finishes while the panel is open gets a cue: its row takes the
+# state's colour from the left, a frame further each time one is drawn, then
+# rests.
+TMUX_PANE=$pr "$here/src/agent-state" done </dev/null
+out="$(AGENTS_STATE="$tmp/ctx" "$here/src/agents" --list0 | tr '\0' '\n' | grep "^$pr")"
+[ "$(cat "$tmp/ctx/cue")" = "$pr done 1" ] || fail "no cue for a finished agent: $(cat "$tmp/ctx/cue")"
+case "$out" in *$'\033[38;2;'*) ;; *) fail "a cued row drew as any other" ;; esac
+for _ in 1 2 3 4 5 6 7 8; do out="$(AGENTS_STATE="$tmp/ctx" "$here/src/agents" --frame | tr '\0' '\n' | grep "^$pr")"; done
+[ ! -s "$tmp/ctx/cue" ] || fail "a cue did not end: $(cat "$tmp/ctx/cue")"
+case "$out" in *$'\033[38;2;'*) fail "a cued row did not come to rest" ;; esac
+# The peek's label keeps the end of a long path, which tells two apart.
+lbl="$(FZF_PREVIEW_COLUMNS=34 "$here/src/agents" --where "$pw")"
+case "$lbl" in ' screen · side:'*'  …'*"${proj: -6} ") ;; *) fail "peek label: $lbl" ;; esac
+[ "${#lbl}" -le 34 ] || fail "peek label too wide: $lbl"
+t kill-pane -t "$pr"; t kill-pane -t "$pw"
 # q after a reload closes it (fzf hung tracking a row with an empty id), with
 # an agent working, so frames redraw under it.
 sleep 1; t wait-for -S agents; sleep 1; t send-keys -t "$p" q

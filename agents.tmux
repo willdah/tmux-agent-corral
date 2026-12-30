@@ -24,7 +24,7 @@ set -goq @agents_key_next N
 set -goq @agents_popup_width  100%
 set -goq @agents_popup_height 100%
 if -F '#{!=:#{@agents_key},}' {
-  run -C 'bind -N "Agents panel" #{q:@agents_key} display-popup -B -E -w #{q:@agents_popup_width} -h #{q:@agents_popup_height} "~/.config/tmux/agents/src/agents"'
+  run -C 'bind -N "Agents panel" #{q:@agents_key} display-popup -B -E -e AGENTS_POPUP=1 -w #{q:@agents_popup_width} -h #{q:@agents_popup_height} "~/.config/tmux/agents/src/agents"'
 }
 if -F '#{!=:#{@agents_key_dock},}' {
   run -C 'bind -N "Agents panel, docked (toggle)" #{q:@agents_key_dock} run-shell "~/.config/tmux/agents/src/agents-dock toggle ##{window_id}"'

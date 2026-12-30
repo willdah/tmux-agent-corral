@@ -30,6 +30,8 @@
 # project, and on a dim line under it the pull request the agent opened
 # (@agent_pr; a link where the terminal follows them) and the agent's note
 # (agent-state note).
+# What needs you reads first: a waiting row's title is bold, its age amber
+# and its note plain; an idle row is dim throughout.
 #
 # Keys: ↵ jump · y approve · Y always · N deny · m message · s stop · n rename · G regroup · x remove · c new · / filter · g group · i idle · p preview · d diff · q hide · r refresh
 # On the heading of a group of yours, n renames the group, x removes it (its
@@ -50,32 +52,75 @@
 # -<name>: unique for tracking, and no pane, so actions skip it, all but n,
 # which renames the session.
 #
-# The panel is three boxes: a summary of the agents by state, the filter
-# (shown only while you use it: / opens it, // or esc closes it) and the list.
+# The panel is four boxes: a summary of the agents by state, the filter
+# (shown only while you use it: / opens it, // or esc closes it), the list and
+# the keys. It opens whole: the first frame has all four filled in (see
+# panel), and none changes height after, so the list never moves under you.
+# The keys box follows the cursor: a hint its row can't take is faint (y on
+# an agent that isn't waiting), and while the filter or a field is open its
+# first line says what ↵ and esc do there. A message (sent, renamed, why a
+# key did nothing) takes that line for 3s.
+#
 # It animates on fzf's every() timer: needs you breathes while anyone waits,
-# and a working agent's row carries a travelling wave and a shine. Each frame
-# re-shows fzf's cursor, so nothing animates while the filter or a field is
-# open. Frames keep the rows' order, so they run while you move; only a
-# refresh reorders them, and it waits for you (see tick).
+# a working agent's row carries a travelling wave and a shine, and the row of
+# an agent that began to wait on you, or finished, while you had the panel
+# open takes its state's colour once, from the left (a cue: see wipe). Each
+# frame re-shows fzf's cursor, so nothing animates while the filter or a
+# field is open. Frames keep the rows' order, so they run while you move;
+# only a refresh reorders them, and it waits for you (see tick). So y, Y, N
+# and s turn their row at once, where it is (see mark), and the refresh the
+# change brings moves it once you pause.
 #
 # Columns fit the panel's width (fzf's $FZF_COLUMNS).
 # NO_COLOR turns the colours off.
 set -euo pipefail
 
-self="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+self="${BASH_SOURCE[0]}"
+# fzf runs this by its full path, five times a second: no fork to find it then.
+case "$self" in /*) ;; *) self="$(cd -P "$(dirname "$self")" && pwd)/${self##*/}" ;; esac
 
 # shellcheck source=src/common.sh
-. "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
-shopt -s extglob
+. "${self%/*}/common.sh"
+
+US=$'\037'   # unit separator: unlike a tab, read keeps empty fields
+
+# context <row id>: sets ctx, what the keys box's hints turn on: whether the
+# cursor's row waits on you (input), works (running) or rests (rest), is a
+# session's heading (head) or that of a group of yours (group: the rows' copy
+# names it in field 10), or is no row at all (none); or filter, while the
+# filter is open and the action keys type.
+context() {
+  local id st
+  if [ "${FZF_INPUT_STATE:-hidden}" != hidden ] && [ "${FZF_PROMPT:-}" = '⌕ ' ]; then ctx=filter; return; fi
+  case "${1:-}" in
+    (%*) ctx=rest
+         while IFS="$US" read -r _ _ id st _; do
+           [ "$id" = "$1" ] || continue
+           case "$st" in (input|running) ctx=$st ;; esac; break
+         done 2>/dev/null <"$AGENTS_STATE/rows" || true ;;
+    (-?*) ctx='head'
+          while IFS="$US" read -r _ _ id _ _ _ _ _ _ st _; do
+            [ "$id" = "$1" ] || continue
+            [ -z "$st" ] || ctx='group'; break
+          done 2>/dev/null <"$AGENTS_STATE/rows" || true ;;
+    (*) ctx=none ;;
+  esac
+}
+
+# A cue (see keep) plays for this many frames drawn.
+CUE=8
 
 # The panel keeps its state in $AGENTS_STATE: the rows it last read (rows),
 # their counts (sum: a generation, then the agents needing you, working, done
-# and idle, and when the oldest wait began) and the frame number. An animation
-# frame redraws from those without asking tmux again. --tick runs five times a
-# second (faster starves fzf of the keys you press), so it answers here,
-# before the palette below costs it a tmux call.
+# and idle, and when the oldest wait began), the frame number, the cursor's
+# context (ctx) and the cues in play (cue). An animation frame redraws from
+# those without asking tmux again. --tick runs five times a second (faster
+# starves fzf of the keys you press), so it answers here, before the palette
+# below costs it a tmux call, and forks nothing on a tick that changes nothing.
+#
+#   tick [ROW]   ROW is the cursor's row id
 tick() {
-  local s="$AGENTS_STATE" frame=0 gen nin nrun seen='' act='' listing=-99
+  local s="$AGENTS_STATE" frame=0 gen nin nrun seen='' act='' listing=-99 ctx was='' v
   read -r frame 2>/dev/null <"$s/frame" || true
   read -r listing 2>/dev/null <"$s/listing" || true
   echo $(( frame + 1 )) >"$s/frame"
@@ -83,6 +128,15 @@ tick() {
   read -r seen 2>/dev/null <"$s/seen" || true
   # The reload last: fzf drops what follows a reload-sync in one transform.
   if [ -f "$s/label" ] || [ -f "$s/shimmer" ]; then rm -f "$s/label"; act+="+transform-header-label($self --label)"; fi
+  # The keys box follows the cursor's row: the hints that row can't take go
+  # faint. A field's own hints and a message stay up; the row is noted all the
+  # same, for when they go (see foot).
+  context "${1:-}"
+  read -r was 2>/dev/null <"$s/ctx" || true
+  if [ "$ctx" != "$was" ]; then
+    echo "$ctx" >"$s/ctx"
+    if [ "${FZF_PROMPT:-}" = '⌕ ' ] && [ ! -f "$s/msg" ]; then v="AGENTS_FOOT_$ctx"; act+="+change-footer(${!v:-${AGENTS_FOOTER:-}})"; fi
+  fi
   # A kill's worktree question (see key), once the kill's own field is closed.
   if [ -f "$s/worktree" ] && [ "${FZF_PROMPT:-}" = '⌕ ' ]; then mv -f "$s/worktree" "$s/ask"; act+="+$AGENTS_W"; fi
   if [ "${FZF_INPUT_STATE:-}" = hidden ] && [ "$nin" -gt 0 ]; then seen=animating; fi   # only needs you breathes
@@ -97,12 +151,15 @@ tick() {
   if [ -f "$s/next" ] && [ "${FZF_INPUT_STATE:-}" = hidden ] && [ "${FZF_PROMPT:-}" = '⌕ ' ] &&
      [ "${FZF_IDLE_TIME_MS:-1000}" -ge 1000 ]; then
     act+="+track-current+reload-sync($self --apply)"
-  elif [ "${FZF_INPUT_STATE:-}" = hidden ] && [ "$nrun" -gt 0 ]; then
+  elif [ "${FZF_INPUT_STATE:-}" = hidden ] && { [ "$nrun" -gt 0 ] || [ -s "$s/cue" ]; }; then
     act+="+untrack-current+reload-sync($self --frame)"
+  elif [ -s "$s/cue" ]; then
+    # The filter or a field opened on a cue: one last frame puts its row at rest.
+    : >"$s/cue"; act+="+reload-sync($self --frame)"
   fi
   printf '%s' "${act#+}"
 }
-[ "${1:-}" = --tick ] && { tick; exit 0; }
+[ "${1:-}" = --tick ] && { tick "${2:-}"; exit 0; }
 
 # Palette (see common.sh): both greys clear 4.5:1 on a dark terminal, the
 # selected row included; a light theme sets @agent_c_text/dim. FAINT, the
@@ -123,23 +180,70 @@ frame=0
 # second half empty) that travels a dot column a frame.
 WAVE=(⠊⠁ ⠔⠁ ⡠⠂ ⣀⠄ ⢄⡀ ⠢⡀ ⠑⠄ ⠉⠂)
 
-# pulse: sets PULSE, the needs-you colour breathing from 45% to full and back
-# every 1.6s (8 frames), in true colour. One of the 16 basic colours has no fixed value
-# to scale, so it swaps faint for bold.
-# shellcheck disable=SC2154   # palette sets ac
-pulse() {
-  local k=$(( frame % 8 )) i=$ac r g b f v=(0 95 135 175 215 255)
-  [ "$k" -le 4 ] || k=$(( 8 - k ))
-  if [ -z "$AMBER" ]; then PULSE=''; return; fi
+# rgb <colour>: sets r, g and b from one of the palette's colours: an index
+# from 16 up, or #rrggbb. Fails on one of the 16 basic colours, which have no
+# fixed value.
+rgb() {
+  local i=$1 v=(0 95 135 175 215 255)
   case "$i" in
     ('#'*) r=$(( 0x${i:1:2} )) g=$(( 0x${i:3:2} )) b=$(( 0x${i:5:2} )) ;;
     (*) if [ "$i" -ge 232 ]; then r=$(( 8 + 10 * (i - 232) )) g=$r b=$r
         elif [ "$i" -ge 16 ]; then i=$(( i - 16 )); r=${v[i / 36]} g=${v[i / 6 % 6]} b=${v[i % 6]}
-        elif [ "$k" -lt 2 ]; then PULSE=$'\033[2m'"$AMBER"; return
-        else PULSE=$'\033[1m'"$AMBER"; return; fi ;;
+        else return 1; fi ;;
   esac
+}
+
+# pulse: sets PULSE, the needs-you colour breathing from 45% to full and back
+# every 1.6s (8 frames), in true colour. One of the 16 basic colours has no
+# fixed value to scale, so it swaps faint for bold.
+# shellcheck disable=SC2154   # palette sets ac
+pulse() {
+  local k=$(( frame % 8 )) r g b f
+  [ "$k" -le 4 ] || k=$(( 8 - k ))
+  if [ -z "$AMBER" ]; then PULSE=''; return; fi
+  if ! rgb "$ac"; then
+    if [ "$k" -lt 2 ]; then PULSE=$'\033[2m'"$AMBER"; else PULSE=$'\033[1m'"$AMBER"; fi
+    return
+  fi
   f=$(( 45 + 55 * k / 4 ))
   printf -v PULSE '\033[38;2;%d;%d;%dm' $(( r * f / 100 )) $(( g * f / 100 )) $(( b * f / 100 ))
+}
+
+# A cue: the row of an agent that began to wait on you, or finished, while the
+# panel was open takes its state's colour from the left, led by a bright edge
+# (EASE: how far across, frame by frame: fast, then settling), holds it for two
+# frames and lets it go through one halfway back to grey.
+EASE=(35 60 78 90 100)
+
+# cuecolours <state>: sets CUE1, the edge, CUE0, the state's colour, and CUE2,
+# the one halfway back. One of the 16 basic colours has no fixed value to mix,
+# so its edge is bold and it goes back in one step.
+# shellcheck disable=SC2154   # palette sets ac, gc and dc
+cuecolours() {
+  local r g b c=$ac r2 g2 b2
+  CUE0=$AMBER; [ "$1" = input ] || { CUE0=$GREEN c=$gc; }
+  CUE1=$'\033[1m'"$CUE0" CUE2=$DIM
+  rgb "$c" || return 0
+  printf -v CUE1 '\033[38;2;%d;%d;%dm' $(( (r + 255) / 2 )) $(( (g + 255) / 2 )) $(( (b + 255) / 2 ))
+  r2=$r g2=$g b2=$b
+  rgb "$dc" || return 0
+  printf -v CUE2 '\033[38;2;%d;%d;%dm' $(( (r + r2) / 2 )) $(( (g + g2) / 2 )) $(( (b + b2) / 2 ))
+}
+
+# wipe <var> <text> <frame> <title width> <title colour> <age colour>: the
+# cells of a row after its badge (title, project, stat and the age's four, as
+# plain text) on a cue's frame: the state's colour up to the edge, and each
+# column's own beyond it.
+wipe() {
+  local t="$2" k="$3" n=${#2} e a out
+  if [ "$k" -ge 7 ]; then printf -v "$1" '%s%s%s' "$CUE2" "$t" "$R"; return; fi
+  if [ "$k" -ge 5 ]; then printf -v "$1" '%s%s%s' "$CUE0" "$t" "$R"; return; fi
+  e=$(( n * ${EASE[k]} / 100 )); [ "$e" -ge 2 ] || e=2
+  out="$CUE0${t:0:e-2}$CUE1${t:e-2:2}$R"
+  a=$e;                                      [ "$a" -ge "$4" ]         || out+="$5${t:a:$4-a}$R"
+  a=$4; [ "$a" -ge "$e" ] || a=$e;           [ "$a" -ge $(( n - 4 )) ] || out+="$DIM${t:a:n-4-a}"
+  a=$(( n - 4 )); [ "$a" -ge "$e" ] || a=$e; [ "$a" -ge "$n" ]         || out+="$6${t:a}"
+  printf -v "$1" '%s%s' "$out" "$R"
 }
 
 # band <distance>: sets c, the colour a shine gives a cell that far from its
@@ -166,6 +270,7 @@ shine() {
 # age <var> <epoch>, counted from $now.
 age() {
   local s=$(( now - ${2:-0} ))
+  [ "$s" -ge 0 ] || s=0   # a frame's clock runs a little behind (see clock)
   if   [ "$s" -lt 60 ];    then printf -v "$1" '%ss' "$s"
   elif [ "$s" -lt 3600 ];  then printf -v "$1" '%sm' $(( s / 60 ))
   elif [ "$s" -lt 86400 ]; then printf -v "$1" '%sh' $(( s / 3600 ))
@@ -202,19 +307,32 @@ widths() {
   rw=$(( fixed + tw + (pw > 0 ? pw + 1 : 0) + sw ))
 }
 
-# badge <var> <harness>: sets the harness's mark, one column: its adapter's
-# ICON (else its first letter) bold in its COLOR, or dim without one or under
-# NO_COLOR. Worked out once a harness per run.
+# badge <var> <harness> [quiet]: sets the harness's mark, one column: its
+# adapter's ICON (else its first letter) bold in its COLOR, or dim without
+# one, under NO_COLOR, or when quiet (an idle row's). Worked out once a
+# harness per run.
 badge() {
   local k="BADGE_${2//[^a-zA-Z0-9_]/_}" i
   if [ -z "${!k:-}" ]; then
     adapter "$2" || true
     i="${ICON:-${2:0:1}}"
+    printf -v "${k}_Q" '%s%s%s' "$DIM" "${i:-?}" "$R"
     if [ -n "$COLOR" ] && [ -z "${NO_COLOR:-}" ]; then
       printf -v "$k" '\033[1;38;2;%d;%d;%dm%s%s' "0x${COLOR:1:2}" "0x${COLOR:3:2}" "0x${COLOR:5:2}" "${i:-?}" "$R"
     else printf -v "$k" '%s%s%s' "$DIM" "${i:-?}" "$R"; fi
   fi
+  [ -z "${3:-}" ] || k+=_Q
   printf -v "$1" '%s' "${!k}"
+}
+
+# clock [frames]: sets now, the time in epoch seconds. Bash before 5 has no
+# clock of its own and date is a fork, so a frame counts on from the time
+# keep noted: the tick makes five frames a second.
+clock() {
+  local e f
+  if [ -n "${EPOCHSECONDS:-}" ]; then now=$EPOCHSECONDS
+  elif [ -n "${1:-}" ] && read -r e f 2>/dev/null <"$AGENTS_STATE/clock"; then now=$(( e + (frame - f) / 5 ))
+  else now="$(date +%s)"; fi
 }
 
 # fit <var> <width> <text>: truncate with … and pad to width, counting
@@ -238,12 +356,13 @@ project() {
 }
 
 # diffstat <var> <dir>: +added-removed for the changes in dir's repo against
-# HEAD; a file git does not track yet counts as a change with no lines. Empty
+# HEAD; a file git does not track yet counts as a change with no lines (a
+# folder with no file in it is none: the diff view lists none either). Empty
 # when there are none.
 diffstat() {
   local out a=0 d=0
   out="$(git -C "$2" diff --shortstat HEAD 2>/dev/null)" || true
-  if [ -z "$out" ] && [ -z "$(git -C "$2" ls-files -o --exclude-standard --directory -- ':/' 2>/dev/null | head -1)" ]; then
+  if [ -z "$out" ] && [ -z "$(git -C "$2" ls-files -o --exclude-standard --directory --no-empty-directory -- ':/' 2>/dev/null | head -1)" ]; then
     printf -v "$1" ''; return 0
   fi
   [[ "$out" =~ ([0-9]+)\ insertion ]] && a=${BASH_REMATCH[1]}
@@ -251,22 +370,26 @@ diffstat() {
   printf -v "$1" '+%s-%s' "$a" "$d"
 }
 
-US=$'\037'   # unit separator: unlike a tab, read keeps empty fields
-
 # rows: the records behind the panel, sorted and, with @agents_group on,
-# grouped; see --rows for the fields. Its one write is the project cache
+# grouped; see --rows for the fields. Its only writes are the two caches
 # below. It clears nothing: agents that died without a word stay listed until
-# `agent-state sweep`, which the panel runs on open and every 10s.
+# `agent-state sweep`, which the panel runs as it opens and every 10s.
+# settings: sets group, groups and hide, the panel's three switches
+# (@agents_group, @agents_groups, @agents_hide_idle), in one tmux call.
+settings() {
+  { IFS= read -r group; IFS= read -r groups; IFS= read -r hide; } <<<"$(tmux display -p '#{@agents_group}' \; display -p '#{@agents_groups}' \; display -p '#{@agents_hide_idle}' 2>/dev/null)" || true
+}
+
 rows() {
-  local fmt="#{pane_id}${US}#{@agent_state}${US}#{@agent_since}${US}#{@agent}${US}#{session_name}${US}#{pane_current_path}${US}#{@agent_dir}${US}#{@agent_project}${US}#{@agent_name}${US}#{@agent_note}${US}#{pane_title}${US}#{@agent_group}${US}#{@agent_pr}"
-  local host="${HOSTNAME:-$(hostname)}" group groups='' fb keys=('-k1,1n' '-k2,2n') stats="$US" stat
-  group="$(tmux show -gv @agents_group 2>/dev/null || true)"
-  [ "$group" = on ] && { keys+=('-k8,8'); groups="$(tmux show -gv @agents_groups 2>/dev/null || true)"; }
+  local fmt="#{pane_id}${US}#{@agent_state}${US}#{@agent_since}${US}#{@agent}${US}#{session_name}${US}#{pane_current_path}${US}#{@agent_dir}${US}#{@agent_project}${US}#{@agent_name}${US}#{@agent_note}${US}#{pane_title}${US}#{@agent_group}${US}#{@agent_stat}${US}#{@agent_pr}"
+  local host="${HOSTNAME:-$(hostname)}" fb keys=('-k1,1n' '-k2,2n') stats="$US" stat
+  [ -n "${group+x}" ] || settings   # list has them already
+  [ "$group" != on ] || keys+=('-k8,8')
   # Grouped, awk gathers the rows under your groups, in their order, then each
   # session's in the order its first (most urgent) row came, behind a heading
   # record: H, then the counts by rank; a group's carries its name in field 10.
   # tmux before 3.5 prints the separator as a literal \037; turn it back.
-  tmux list-panes -a -f '#{@agent_state}' -F "$fmt" | sed "s/\\\\037/$US/g" | while IFS="$US" read -r id st since agent sess dir pdir proj name note title grp pr; do
+  tmux list-panes -a -f '#{@agent_state}' -F "$fmt" | sed "s/\\\\037/$US/g" | while IFS="$US" read -r id st since agent sess dir pdir proj name note title grp cstat pr; do
     # git runs once per pane and directory; the project then stays on the
     # pane until agent-state clears it with the rest. Only a git answer is
     # kept, so a failure (safe.directory, a repo made later) does not stick.
@@ -274,16 +397,23 @@ rows() {
     # agents there ever get common.
     if [ "$pdir" != "$dir" ] && project proj "$dir"; then
       tmux set -p -t "$id" @agent_dir "$dir" \; set -p -t "$id" @agent_project "$proj" 2>/dev/null || true
-      pdir=$dir
+      pdir=$dir cstat=''   # the stat kept was the old directory's
     fi
-    # The diff stat, live: git once a directory a run, and only in a repo
-    # (the project cache above is only kept for one). --rows leaves it out.
+    # The diff stat: git once a directory a run, and only in a repo (the
+    # project cache above is only kept for one), kept on the pane (- for no
+    # changes). The lists the panel waits on take the one kept, so they wait
+    # on git only for a pane that has none yet: its refresh loop (--stage
+    # live) brings the live one. --rows leaves it out.
     stat=''
     if [ "$pdir" = "$dir" ] && [ -z "${nostat:-}" ]; then
-      case "$stats" in
-        (*"$US$dir="*) stat="${stats#*"$US$dir="}"; stat="${stat%%"$US"*}" ;;
-        (*) diffstat stat "$dir"; stats+="$dir=$stat$US" ;;
-      esac
+      if [ -n "${AGENTS_STATE:-}" ] && [ -z "${live:-}" ] && [ -n "$cstat" ]; then stat=${cstat#-}
+      else
+        case "$stats" in
+          (*"$US$dir="*) stat="${stats#*"$US$dir="}"; stat="${stat%%"$US"*}" ;;
+          (*) diffstat stat "$dir"; stats+="$dir=$stat$US" ;;
+        esac
+        [ "${stat:--}" = "$cstat" ] || tmux set -p -t "$id" @agent_stat "${stat:--}" 2>/dev/null || true
+      fi
     fi
     case "$st" in   # (pattern) form: bash 3.2 misparses `pattern)` inside $( )
       (input)   rank=0 ;;
@@ -342,44 +472,63 @@ shown() {
 
 # keep <rows>: the panel's copy of the rows it shows, and the counts of all of
 # them, for --tick, --frame and --header. Each lands whole (mv), as a frame
-# may be reading.
+# may be reading. An agent that came to wait on you, or finished, since the
+# copy before gets a cue (see wipe): its id, the state and how many frames of
+# it are drawn, which list counts up, so a slow refresh skips none. The first
+# copy has none before it, so opening the panel cues nothing.
 keep() {
-  local s="$AGENTS_STATE" gen=0
+  local s="$AGENTS_STATE" gen=0 f=0 was=()   # now is the caller's too: list's
   read -r gen _ 2>/dev/null <"$s/sum" || true
+  read -r f 2>/dev/null <"$s/frame" || true
   hide="${hide-$(tmux show -gv @agents_hide_idle 2>/dev/null || true)}"
-  shown "$1" >"$s/rows.$$" && mv "$s/rows.$$" "$s/rows"
-  printf '%s\n' "$1" | awk -F"$US" -v g=$(( gen + 1 )) '
+  clock; echo "$now $f" >"$s/clock"
+  [ ! -f "$s/rows" ] || was=(old=1 "$s/rows" old=0 had=1)
+  printf '%s\n' "$1" | awk -F"$US" -v g=$(( gen + 1 )) -v cue="$s/cue" '
+    old { was[$3] = $4; next }
     $1 == "H" || $3 == "" { next }
     { c[$4]++; t++ }
     $4 == "input" && (o == "" || $2 < o) { o = $2 }
-    END { print g, c["input"]+0, c["running"]+0, c["done"]+0, t - c["input"] - c["running"] - c["done"], o+0 }' >"$s/sum.$$" &&
-    mv "$s/sum.$$" "$s/sum"
+    had && ($4 == "input" || $4 == "done") && was[$3] != $4 { print $3, $4, 0 >>cue }
+    END { print g, c["input"]+0, c["running"]+0, c["done"]+0, t - c["input"] - c["running"] - c["done"], o+0 }' \
+      ${was[@]+"${was[@]}"} - >"$s/sum.$$" && mv "$s/sum.$$" "$s/sum"
+  shown "$1" >"$s/rows.$$" && mv "$s/rows.$$" "$s/rows"
 }
 
 # list [cached]: the rows for fzf; cached draws a frame from the panel's copy.
+# What needs you reads first: a waiting row's title is bold, its age (how long
+# you have kept it) amber, and its note plain; an idle row is dim throughout.
+#
+# $NUL set, the rows come as the panel reads them (fzf --read0): each ends in
+# a NUL, a note is a second line of its row, and every group heading but the
+# first has a blank line above it, inside its own item, so the gap before
+# each group is no row j and k have to stop on. Without, each is a line, and
+# a note follows a \037.
 list() {
-  local rows now cols hide nidle=0
-  if [ "${1:-}" = cached ]; then rows="$(cat "$AGENTS_STATE/rows")"
-  else
-    rows="$(rows)"
-    hide="$(tmux show -gv @agents_hide_idle 2>/dev/null || true)"
-    # Fresher than any staged refresh.
-    [ -z "${AGENTS_STATE:-}" ] || { rm -f "$AGENTS_STATE/next"; keep "$rows"; }
-    [ -n "${AGENTS_STATE:-}" ] || nidle="$(printf '%s\n' "$rows" | grep -c "^2$US" || true)"
-    rows="$(shown "$rows")"
+  local rows now cols nidle=0 sep=$'\037' gap=''
+  end() { printf '\n'; }
+  [ -z "${NUL:-}" ] || { sep=$'\n'; end() { printf '\0'; }; }
+  if [ "${1:-}" != cached ]; then
+    settings; rows="$(rows)"
+    # The panel's copy: fresher than any staged refresh.
+    if [ -n "${AGENTS_STATE:-}" ]; then rm -f "$AGENTS_STATE/next"; keep "$rows"
+    else nidle="$(printf '%s\n' "$rows" | grep -c "^2$US" || true)"; rows="$(shown "$rows")"; fi
   fi
-  now="$(date +%s)"
+  # No fork to read it back: a frame does this five times a second.
+  [ -z "${AGENTS_STATE:-}" ] || { IFS= read -r -d '' rows <"$AGENTS_STATE/rows" || true; rows="${rows%$'\n'}"; }
+  [ -n "${now:-}" ] || clock "${1:-}"   # keep has just looked
 
   # The longest title and project, and the width each heading needs to keep
   # its name whole (hn): rows widen their title to match, room allowing.
-  local mt=0 mp=0 ms=0 hn=0 n ns i gl=(▲ ✓ zᶻ ●)
-  while IFS="$US" read -r rank _ _ st _ proj title sess _ _ stat; do
+  local mt=0 mp=0 ms=0 hn=0 n ns i gl=(▲ ✓ zᶻ ●) nag=0 nh=0
+  while IFS="$US" read -r rank _ _ st _ proj title sess _ _ stat _; do
     if [ "$rank" = H ]; then
+      nh=1
       read -r -a ns <<<"$st"
       n=$(( ${#sess} + 4 ))
       for i in 0 1 2 3; do [ "${ns[i]}" -le 0 ] || n=$(( n + 1 + ${#gl[i]} + ${#ns[i]} )); done
       [ "$n" -le "$hn" ] || hn=$n
-    else
+    elif [ -n "$rank" ]; then
+      nag=$(( nag + 1 ))
       [ "${#title}" -le "$mt" ] || mt=${#title}
       [ "${#proj}" -le "$mp" ] || mp=${#proj}
       [ "${#stat}" -le "$ms" ] || ms=${#stat}
@@ -393,15 +542,35 @@ list() {
   [ "$hn" -le "$rw" ] || { tw=$(( tw + hn - rw )); rw=$hn; }
 
   # Your groups' headings stay with no rows under them: count only agents.
-  if ! printf '%s\n' "$rows" | grep -q "^[^H]"; then
+  if [ "$nag" -eq 0 ]; then
     # Nothing shown but idle agents: they are hidden, not gone.
     [ -z "${AGENTS_STATE:-}" ] || read -r _ _ _ _ nidle _ 2>/dev/null <"$AGENTS_STATE/sum" || true
+    local k s=s
     if [ "$nidle" -gt 0 ]; then
-      local k s=s; k="$(keymap | awk '$1 == "idle" { print $2 }')"
+      k="$(keymap | awk '$1 == "idle" { print $2 }')"
       [ "$nidle" -gt 1 ] || s=''
-      printf -- '-\t%s  %s idle agent%s hidden%s%s\n' "$DIM" "$nidle" "$s" "${k:+; $k shows them}" "$R"
-    else printf -- '-\t%s  no agents yet. Start claude, copilot, pi, codex or gemini in any pane.%s\n' "$DIM" "$R"; fi
-    printf '%s\n' "$rows" | grep -q "^H" || return 0
+      printf -- '-\t%s  %s idle agent%s hidden%s%s' "$DIM" "$nidle" "$s" "${k:+; $k shows them}" "$R"
+    else
+      # One item of a few lines, folded to the panel: the docked one is narrow.
+      k="$(keymap | awk '$1 == "new" { print $2 }')"
+      s="${k:+Press $k to start one, or run}"
+      printf -- '-\t  %sno agents yet%s' "$TEXT" "$R"
+      printf '%s claude, copilot, pi, codex or gemini in any pane.\n' "${s:-Run}" |
+        fold -s -w $(( cols > 24 ? cols - 2 : 22 )) | while IFS= read -r s; do printf '%s  %s%s%s' "$sep" "$DIM" "${s% }" "$R"; done
+    fi
+    end; [ -z "${NUL:-}" ] || gap=$'\n'
+    [ "$nh" = 1 ] || return 0
+  fi
+
+  # The cues in play, as id=state:frame between separators (see keep); each
+  # goes back a frame on, until it is through.
+  local cues='' cue
+  if [ -n "${NUL:-}" ] && [ -s "${AGENTS_STATE:-}/cue" ]; then
+    while read -r id st n; do
+      [ -z "$AMBER" ] || cues+="$US$id=$st:$n"
+      [ $(( n + 1 )) -ge "$CUE" ] || cue+="$id $st $(( n + 1 ))"$'\n'
+    done <"$AGENTS_STATE/cue"
+    cues+=$US; printf '%s' "$cue" >"$AGENTS_STATE/cue"
   fi
 
   # A group heading: the session's name at the row's left edge, a faint rule,
@@ -409,60 +578,63 @@ list() {
   # The rule keeps two bars; the name is cut with … to fit, and the counts go
   # when even that won't. The floor keeps every cut non-negative on an
   # absurdly narrow panel.
-  local hw=$rw bars s counts cl gc=("$AMBER" "$GREEN" "$DIM" "$BLUE") ri=0
+  local hw=$rw bars s counts cl hc=("$AMBER" "$GREEN" "$DIM" "$BLUE") ri=0   # hc: not gc, the palette's green
   [ "$hw" -le "$cols" ] || hw=$cols
   hw=$(( hw - 1 ))
   [ "$hw" -ge 5 ] || hw=5
   printf -v bars '%*s' "$hw" ''; bars="${bars// /─}"
   while IFS="$US" read -r rank since id st agent proj title sess note _ stat pr; do
-    local glyph col who ago where='' sc='' nl='' prl='' nw=$(( cols - 6 ))
+    local glyph col who ago where='' sc='' nl='' pc='' sp='' tcol=$TEXT acol=$DIM ncol=$DIM quiet='' body k=-1 prl='' nw=$(( cols - 6 ))
     if [ "$rank" = H ]; then
       read -r -a ns <<<"$st"
       counts='' cl=0
       for i in 0 1 2 3; do
         [ "${ns[i]}" -gt 0 ] || continue
-        counts+=" ${gc[i]}${gl[i]}${ns[i]}$R"; cl=$(( cl + 1 + ${#gl[i]} + ${#ns[i]} ))
+        counts+=" ${hc[i]}${gl[i]}${ns[i]}$R"; cl=$(( cl + 1 + ${#gl[i]} + ${#ns[i]} ))
       done
       n=$(( hw - cl - 3 ))
       [ "$n" -ge 2 ] || { counts='' cl=0 n=$(( hw - 3 )); }
       s="$sess"; [ "${#s}" -le "$n" ] || s="${s:0:n-1}…"
-      printf -- '%s\t %s%s%s%s %s%s%s%s\t%s\n' "$id" "$B" "$TEXT" "$s" "$UB$R" "$FAINT" "${bars:0:hw-${#s}-1-cl}" "$R" "$counts" "$sess"
+      printf -- '%s\t%s %s%s%s%s %s%s%s%s\t%s' "$id" "$gap" "$B" "$TEXT" "$s" "$UB$R" "$FAINT" "${bars:0:hw-${#s}-1-cl}" "$R" "$counts" "$sess"
+      end; [ -z "${NUL:-}" ] || gap=$'\n'
       continue
     fi
+    [ -n "$rank" ] || continue
     case "$st" in
-      input)   glyph='▲ ' col=$AMBER ;;
+      input)   glyph='▲ ' col=$AMBER tcol=${TEXT:+$B$TEXT} acol=$AMBER ncol=$TEXT ;;   # no bold under NO_COLOR: a row is plain there
       running) glyph='● ' col=$BLUE  ;;
       done)    glyph='✓ ' col=$GREEN ;;
-      *)       glyph='zᶻ' col=$DIM   ;;
+      *)       glyph='zᶻ' col=$DIM tcol=$DIM quiet=1 ;;
     esac
-    [ "$pw" -gt 0 ] && { fit cell "$pw" "$proj"; where=" $DIM$cell$R"; }
-    [ "$sw" -gt 0 ] && printf -v sc ' %s%*s%s' "$DIM" $(( sw - 1 )) "$stat" "$R"
-    # A line of the row's own (the panel turns \037 into one), under the
-    # title: the pull request the agent opened, by number, an OSC 8 link to it
-    # (underlined: the link's sign, so NO_COLOR keeps it), then the note, as
-    # wide as the panel lets it.
+    [ "$pw" -gt 0 ] && { fit pc "$pw" "$proj"; where=" $DIM$pc$R"; }
+    [ "$sw" -gt 0 ] && { printf -v sp '%*s' $(( sw - 1 )) "$stat"; sc=" $DIM$sp$R"; }
+    # A line of the row's own under the title: the pull request the agent
+    # opened, by number, an OSC 8 link to it (underlined: the link's sign, so
+    # NO_COLOR keeps it), then the note, as wide as the panel lets it.
     if [ -n "$pr" ]; then
       prl="PR #${pr##*/}"; nw=$(( nw - ${#prl} - 2 ))
       prl=$'\033]8;;'"$pr"$'\033\\'"$DIM"$'\033[4m'"$prl"$'\033[24m'"$R"$'\033]8;;\033\\'
     fi
-    [ -z "$note" ] || [ "$nw" -lt 2 ] || { fit nl "$nw" "$note"; nl="${prl:+  }$DIM$nl$R"; }
-    [ -z "$prl$nl" ] || nl=$'\037'"      $prl$nl"
-    badge who "$agent"
-    fit cell "$tw" "$title"; age ago "$since"
-    if [ "$st" = running ] && [ -n "${AGENTS_STATE:-}" ]; then
-      # Each working row on its own phase, so two never move in step.
-      glyph=${WAVE[(frame + ri * 3) % 8]}
-      shine cell "$cell" $(( (frame + ri * 11) % (tw + 12) - 6 ))
-    else cell="$TEXT$cell$R"; fi
+    [ -z "$note" ] || [ "$nw" -lt 2 ] || { fit nl "$nw" "$note"; nl="${prl:+  }$ncol$nl$R"; }
+    [ -z "$prl$nl" ] || nl="$sep      $prl$nl"
+    badge who "$agent" "$quiet"
+    fit cell "$tw" "$title"; age ago "$since"; printf -v ago '%4s' "$ago"
+    case "$cues" in (*"$US$id=$st:"*) k="${cues##*"$US$id=$st:"}"; k="${k%%"$US"*}" ;; esac
+    if [ "$k" -ge 0 ]; then
+      cuecolours "$st"
+      wipe body "$cell${where:+ $pc}${sc:+ $sp} $ago" "$k" "$tw" "$tcol" "$acol"
+      [ "$k" -ge 7 ] || col=$B$col
+    else
+      if [ "$st" = running ] && [ -n "${AGENTS_STATE:-}" ]; then
+        # Each working row on its own phase, so two never move in step.
+        glyph=${WAVE[(frame + ri * 3) % 8]}
+        shine cell "$cell" $(( (frame + ri * 11) % (tw + 12) - 6 ))
+      else cell="$tcol$cell$R"; fi
+      body="$cell$where$sc $acol$ago$R"
+    fi
     ri=$(( ri + 1 ))
-    printf '%s\t %s%s%s %s %s%s%s %s%4s%s%s\t%s\n' \
-      "$id" \
-      "$col" "$glyph" "$R" \
-      "$who" \
-      "$cell" \
-      "$where" "$sc" \
-      "$DIM" "$ago" "$R" "$nl" \
-      "$title"
+    printf '%s\t %s%s%s %s %s%s\t%s' "$id" "$col" "$glyph" "$R" "$who" "$body" "$nl" "$title"
+    end; [ -z "${NUL:-}" ] || gap=$'\n'
   done <<<"$rows"
 }
 
@@ -480,9 +652,9 @@ bar() {
 # as one block so its columns line up. A state with no agents sits dim, and
 # needs you breathes only while someone waits.
 header() {
-  local gen nin nrun ndone nidle old line vis ago='' ic rc dc all='' k cells seg tot cols e=$'\033' w=0 sp i
+  local gen nin nrun ndone nidle old line vis ago='' ic rc dc all='' k cells seg tot cols w=0 sp i
   read -r gen nin nrun ndone nidle old 2>/dev/null <"$AGENTS_STATE/sum" || { printf ' '; return; }
-  now="$(date +%s)"; panel_cols; pulse
+  clock frames; panel_cols; pulse
   tot=$(( nin + nrun + ndone + nidle ))
   ic=$DIM rc=$DIM dc=$DIM
   [ "$nin" -gt 0 ] && { ic=$PULSE; age ago "$old"; }
@@ -491,11 +663,14 @@ header() {
   printf -v line '%s▲ %s%s%s need you   %s● %s%s%s working   %s✓ %s%s%s done   %szᶻ %s idle%s' \
     "$ic" "$B" "$nin" "$UB" "$rc" "$B" "$nrun" "$UB" "$dc" "$B" "$ndone" "$UB" "$DIM" "$nidle" "$R"
   [ -z "$ago" ] || line+="   ${DIM}oldest wait ${AMBER}${ago}${R}"
-  vis="${line//$e\[+([0-9;])m/}"
+  # The line as it reads, to measure: counting beats stripping the colours out.
+  vis="▲ $nin need you   ● $nrun working   ✓ $ndone done   zᶻ $nidle idle${ago:+   oldest wait $ago}"
 
   # fzf sets the header 3 columns in from the box's left edge, which is 2 short of
   # the right one, so a line w wide sits centred after (cols - 1 - w) / 2 spaces.
-  if [ "${#vis}" -lt "$cols" ]; then
+  # The line counts as if someone waited (the 18 its oldest wait takes), so
+  # the summary keeps its shape, and the list its place, when someone does.
+  if [ $(( ${#vis} + (${#ago} ? 0 : 18) )) -lt "$cols" ]; then
     # The bar fills cols - 1, short by an even count so it centres exactly: the
     # last segment takes the odd cell rounding leaves.
     local ks=() ss=() n
@@ -515,7 +690,7 @@ header() {
     return 0
   fi
 
-  local bw=$(( cols - 22 )) lbl gl c tail out=()
+  local bw=$(( cols - 22 )) lbl gl c tail n out=()
   [ "$bw" -ge 4 ] || bw=4
   for k in input running done idle; do
     case $k in
@@ -528,9 +703,11 @@ header() {
     if [ "$cells" -gt 0 ]; then
       seg=$(( cells * bw / tot )); [ "$seg" -ge 1 ] || seg=1
       bar "$k" "$seg"
-    else bar="${FAINT}·${R}"; fi
+    else bar="${FAINT}·${R}" seg=1; fi
     printf -v line '%s%s %-9s%s%s%2s%s  %s%s' "$c" "$gl" "$lbl" "$R" "$B$c" "$cells" "$R" "$bar" "$tail"
-    out+=("$line"); vis="${line//$e\[+([0-9;])m/}"; [ "${#vis}" -le "$w" ] || w=${#vis}
+    # Its width: mark, label, count, bar and, on the first, the oldest wait.
+    n=$(( 14 + (${#cells} > 2 ? ${#cells} : 2) + seg )); [ -z "$tail" ] || n=$(( n + 1 + ${#ago} ))
+    out+=("$line"); [ "$n" -le "$w" ] || w=$n
   done
   printf -v sp '%*s' $(( (cols - 1 - w) / 2 > 0 ? (cols - 1 - w) / 2 : 0 )) ''
   for i in 0 1 2 3; do printf '%s%s' "$sp" "${out[i]}"; [ "$i" = 3 ] || printf '\n'; done
@@ -588,40 +765,69 @@ click() {
     *) return 0 ;;
   esac
   tmux bind -N "Agents panel, from the status marks" -n MouseDown1Status if -F '#{==:#{mouse_status_range},agents}' \
-    "display-popup -B -E -w '$(tmux show -gv @agents_popup_width)' -h '$(tmux show -gv @agents_popup_height)' ~/.config/tmux/agents/src/agents" "$cur"
+    "display-popup -B -E -e AGENTS_POPUP=1 -w '$(tmux show -gv @agents_popup_width)' -h '$(tmux show -gv @agents_popup_height)' ~/.config/tmux/agents/src/agents" "$cur"
 }
 
 # Only an agent that is actually waiting gets keystrokes; anywhere else an
 # Enter or Escape lands in whatever happens to be on screen.
 waiting() { [ "$(tmux display -p -t "$1" '#{@agent_state}' 2>/dev/null)" = input ]; }
 
-# answer PANE approve|always|deny: approve sends Enter, always and deny the
-# keys the agent's adapter names; a harness with none gets told so, not a guess.
-answer() {
-  is_pane "${1:-}" && waiting "$1" || { tmux display-message "agents: that one isn't waiting for you"; return 0; }
-  local agent key st=running; agent="$(tmux display -p -t "$1" '#{@agent}' 2>/dev/null)"
+# act PANE approve|always|deny|interrupt: sends the agent the key that does
+# it. approve is Enter; always and deny are the keys its adapter names;
+# interrupt is Escape (C-c for Copilot, which ignores a sent Escape). An
+# answer goes only to an agent that waits, an interrupt only to one that
+# works: on a prompt an Escape would dismiss the question. Sets agent, and to,
+# the state the agent is then in: none of these keys fires a hook soon (an
+# approved tool's comes when it is done, which may be minutes; a denial and an
+# interrupt fire none), so the caller marks it. Fails when it sends nothing,
+# with why set to the reason (%s: the agent) unless PANE is no pane.
+act() {
+  local st key
+  why='' to=running agent=''
+  is_pane "${1:-}" || return 1
+  IFS='|' read -r st agent <<<"$(tmux display -p -t "$1" '#{@agent_state}|#{@agent}' 2>/dev/null)"
   adapter "$agent" || true
-  case "$2" in (always) key=$APPROVE_ALWAYS ;; (deny) key=$DENY st=idle ;; (*) key=Enter ;; esac
-  [ -n "$key" ] || { tmux display-message "agents: the panel has no $2 key for ${agent:-this agent}; answer it in its pane"; return 0; }
+  if [ "$2" = interrupt ]; then
+    [ "$st" = running ] || { why="%s isn't working"; return 1; }
+    key=$INTERRUPT to=idle
+  else
+    [ "$st" = input ] || { why="%s isn't waiting on you"; return 1; }
+    case "$2" in (always) key=$APPROVE_ALWAYS ;; (deny) key=$DENY to=idle ;; (*) key=Enter ;; esac
+    [ -n "$key" ] || { why="no $2 key for ${agent:-this agent}; answer it in its pane"; why="${why//%/%%}"; return 1; }
+  fi
   tmux send-keys -t "$1" "$key"
-  # Its next hook comes once the approved tool is done, which may be minutes;
-  # a denial fires none, and the agent waits for your next prompt.
-  TMUX_PANE="$1" "${self%/*}/agent-state" "$st" "$agent" </dev/null
 }
 
-# Escape (C-c for Copilot) stops a working agent; on a prompt it would dismiss
-# the question, so only a working agent gets it.
-interrupt() {
-  is_pane "${1:-}" || return 0
-  [ "$(tmux display -p -t "$1" '#{@agent_state}' 2>/dev/null)" = running ] ||
-    { tmux display-message "agents: that one isn't working"; return 0; }
-  # Copilot ignores a sent Escape. Neither its cancel nor Claude's Escape
-  # fires a hook, so mark the agent idle here: it would read working until
-  # the next prompt, and for Copilot a second x would send the C-c that quits it.
-  local agent; agent="$(tmux display -p -t "$1" '#{@agent}' 2>/dev/null)"
-  adapter "$agent" || true
-  tmux send-keys -t "$1" "$INTERRUPT"
-  TMUX_PANE="$1" "${self%/*}/agent-state" idle "$agent" </dev/null
+# mark PANE STATE: PANE's row in the panel's copy takes STATE at once, where
+# it is, and the counts with it: the row answers your key now, and the refresh
+# the change brings moves it to its place once you pause (see tick). A refresh
+# staged before the key would put the old state back, so it goes.
+mark() {
+  local s="$AGENTS_STATE" gen=0 nin=0 nrun=0 ndone=0 nidle=0 now
+  [ -f "$s/rows" ] || return 0
+  read -r gen nin nrun ndone nidle _ 2>/dev/null <"$s/sum" || true
+  clock
+  awk -F"$US" -v OFS="$US" -v id="$1" -v st="$2" -v now="$now" -v sum="$s/sum.$$" \
+      -v gen="$gen" -v n0="$nin" -v n3="$nrun" -v n1="$ndone" -v n2="$nidle" '
+    BEGIN { r["input"] = 0; r["done"] = 1; r["idle"] = 2; r["running"] = 3; new = r[st]
+            n[0] = n0; n[1] = n1; n[2] = n2; n[3] = n3 }
+    NR == FNR { if ($1 == "H") last = FNR; else if ($3 == id) { t = FNR; h = last; old = $1 }; next }
+    t && FNR == h { split($4, c, " "); c[old + 1]--; c[new + 1]++; $4 = c[1] " " c[2] " " c[3] " " c[4] }
+    t && FNR == t { $1 = new; $2 = now; $4 = st }
+    $1 != "H" && $4 == "input" && (o == "" || $2 < o) { o = $2 }
+    { print }
+    END { if (t) { n[old]--; n[new]++ }; print (gen + 1) " " n[0] " " n[3] " " n[1] " " n[2] " " (o + 0) >sum }' "$s/rows" "$s/rows" >"$s/rows.$$" &&
+    mv "$s/rows.$$" "$s/rows" && mv "$s/sum.$$" "$s/sum"
+  rm -f "$s/next"
+}
+
+# foot [ROW]: sets FOOT, the keys box for the context the tick last noted, or
+# for ROW's now, which it notes.
+foot() {
+  local c='' ctx
+  if [ -n "${1:-}" ] && [ -n "${AGENTS_STATE:-}" ]; then context "$1"; c=$ctx; echo "$c" >"$AGENTS_STATE/ctx"
+  else read -r c 2>/dev/null <"${AGENTS_STATE:-}/ctx" || true; fi
+  c="AGENTS_FOOT_$c"; FOOT="${!c:-${AGENTS_FOOTER:-}}"
 }
 
 # message PANE TEXT: type TEXT into the agent and press Enter. Fails when the
@@ -773,7 +979,9 @@ slash() {
   now="$(perl -MTime::HiRes=time -e 'printf "%d", time * 1000' 2>/dev/null)" || now=$(( $(date +%s) * 1000 ))
   if [ "${FZF_INPUT_STATE:-hidden}" = hidden ]; then
     echo "$now" >"$s/slash"
-    printf 'unbind(%s)+change-input-label( filter )+show-input' "$AGENTS_LOCK"; return
+    printf 'unbind(%s)+change-input-label( filter )+show-input' "$AGENTS_LOCK"
+    [ -z "${AGENTS_FOOT_filter:-}" ] || { echo filter >"$s/ctx"; printf '+change-footer(%s)' "$AGENTS_FOOT_filter"; }
+    return
   fi
   [ "$FZF_PROMPT" = '⌕ ' ] || { printf 'put(/)'; return; }
   read -r last 2>/dev/null <"$s/slash" || true
@@ -788,6 +996,9 @@ slash() {
 #                           on a heading, to rename its group if it is one
 #                           of yours, else its session. m
 #                           refuses an agent waiting on you, in the footer
+#   key approve|always|deny|interrupt PANE SHOWN
+#                           answer or stop the agent (see act); its row
+#                           turns at once, or the footer says why not
 #   key message|rename|group SHOWN [ID]  the field's label, naming the agent, cut for
 #                           the dock; with a group heading's ID, rename group
 #   key gfoot               G's footer: its keys over your groups' names
@@ -810,14 +1021,31 @@ slash() {
 # in the bind: fzf drops a clear-query that comes out of a transform, and the
 # query would go on filtering the list.
 key() {
-  local did='' f="${FZF_INPUT_LABEL:-}" e=$'\033'
-  f="${f//$e\[+([0-9;])m/}"   # the remove labels are amber
+  local did='' row='' f="${FZF_INPUT_LABEL:-}" e=$'\033['
+  while [[ "$f" == *"$e"* ]]; do f="${f%%"$e"*}${f#*"$e"*m}"; done   # the remove labels are amber
   # A label lands in the background, maybe after its field closed: the filter's prompt means none is open.
   [ "${FZF_PROMPT:-}" != '⌕ ' ] || f=' filter '
   case "$1:$f" in
     slash:*)              slash; return ;;
-    shut:*)               if [ -f "$AGENTS_STATE/shut" ]; then rm -f "$AGENTS_STATE/shut"; printf 'hide-input+rebind(%s)+search()' "$AGENTS_LOCK"; fi
+    shut:*)               if [ -f "$AGENTS_STATE/shut" ]; then
+                            rm -f "$AGENTS_STATE/shut"; printf 'hide-input+rebind(%s)+search()' "$AGENTS_LOCK"
+                            # Closed by now, whatever fzf still says: the row's own keys box.
+                            [ -z "${2:-}" ] || { FZF_INPUT_STATE=hidden foot "$2"; printf '+change-footer(%s)' "$FOOT"; }
+                          fi
                           return 0 ;;
+    # y, Y, N and s: the row turns at once, where it is (see mark), while
+    # agent-state tells the rest of tmux behind it; a key the agent can't
+    # take says why in the footer.
+    approve:*|always:*|deny:*|interrupt:*)
+                          local n="${3:-}"; [ "${#n}" -le 24 ] || n="${n:0:23}…"
+                          if act "${2:-}" "$1"; then
+                            (TMUX_PANE="$2" "${self%/*}/agent-state" "$to" "$agent" </dev/null >/dev/null 2>&1 &)
+                            mark "$2" "$to"; foot "$2"
+                            printf 'change-footer(%s)+untrack-current+reload-sync(%s --frame)' "$FOOT" "$self"; return
+                          fi
+                          [ -n "$why" ] || return 0
+                          # shellcheck disable=SC2059   # why is act's format
+                          printf -v did "${AMBER}✗${R} $why" "$TEXT$n$R" ;;
     m:*|n:*)              is_pane "${2:-}" || case "$1:${2:-}" in (n:-?*) ;; (*) return 0 ;; esac
                           # Typed into a question, the message would answer it.
                           if [ "$1" = m ] && waiting "$2"; then did="${AMBER}✗${R} that one is waiting on you; answer it first"
@@ -836,9 +1064,13 @@ key() {
                           groups; panel_cols
                           for g in ${gnames[@]+"${gnames[@]}"}; do s+="${s:+ · }$g"; done
                           [ "${#s}" -le "$cols" ] || s="${s:0:cols-1}…"
-                          printf '%s↵ group  %sempty ungroups  esc cancel\n' "$DIM" "${s:+tab next  }"
+                          printf '%s↵%s group  %s%sempty ↵%s ungroup  %sesc%s cancel%s\n' "$B$TEXT" "$UB$DIM" \
+                            "${s:+$B${TEXT}tab$UB$DIM next  }" "$B$TEXT" "$UB$DIM" "$B$TEXT" "$UB$DIM" "$R"
                           if [ -n "$s" ]; then printf '%s%s%s' "$TEXT" "$s" "$R"
-                          else printf 'no groups yet: a new name makes one%s' "$R"; fi
+                          else printf '%sno groups yet: a new name makes one%s' "$DIM" "$R"; fi
+                          # Under them, what is left of the keys box, unlit: it keeps its height.
+                          s="${AGENTS_FOOT_field:-}"; s="${s#*$'\n'}"
+                          case "$s" in (*$'\n'*) printf '\n%s' "${s#*$'\n'}" ;; esac
                           return ;;
     tab:' group · '*)     local g i=0 hit=''
                           groups
@@ -916,8 +1148,8 @@ key() {
                           else did="${AMBER}✗${R} not removed: $TEXT$3$R is gone"; fi ;;
     remove:*)             local wt n; { read -r wt; read -r n; } 2>/dev/null <"$AGENTS_STATE/ask" || return 0
                           [ "${#n}" -le 24 ] || n="${n:0:23}…"
-                          printf '%s✓%s removed %s%s  %sy ↵%s remove  %sn esc%s keep%s' \
-                            "$GREEN" "$R" "$TEXT" "$n" "$R$B$TEXT" "$UB$DIM" "$B$TEXT" "$UB$DIM" "$R"
+                          printf '%s✓%s removed %s%s  %sy ↵%s remove  %sn esc%s keep%s%s' \
+                            "$GREEN" "$R" "$TEXT" "$n" "$R$B$TEXT" "$UB$DIM" "$B$TEXT" "$UB$DIM" "$R" "${AGENTS_FOOT_field:-}"
                           return ;;
     'enter: remove worktree · '*) local wt out; read -r wt 2>/dev/null <"$AGENTS_STATE/ask" || wt=''
                           rm -f "$AGENTS_STATE/ask"
@@ -927,16 +1159,21 @@ key() {
                           elif out="$(git -C "$wt" worktree remove "$wt" 2>&1)"; then did="${GREEN}✓${R} removed $TEXT${wt##*/}"
                           else did="${AMBER}✗${R} not removed: $TEXT${out##*$'\n'}"; fi ;;
     enter:*)              printf '%s' "$AGENTS_ENTER"; return ;;
-    esc:' filter ')             [ "${FZF_INPUT_STATE:-hidden}" != hidden ] || { printf abort; return; } ;;
-    first:*)              [ "$(tmux show -gv @agents_group 2>/dev/null)" = on ] &&
+    esc:' filter ')       [ "${FZF_INPUT_STATE:-hidden}" != hidden ] || { printf abort; return; }
+                          row="${2:-}" FZF_INPUT_STATE=hidden ;;   # the filter closes on this
+    first:*)              [ "${group-$(tmux show -gv @agents_group 2>/dev/null)}" = on ] &&   # the panel has it already
                             awk -F"$US" '$1 != "H" { print "pos(" NR ")"; exit }' "$AGENTS_STATE/rows" 2>/dev/null; return 0 ;;
-    restore:' filter ')   ;;
-    restore:*)            return ;;
+    restore:' filter ')   rm -f "${AGENTS_STATE:-.}/msg" ;;
+    restore:*)            rm -f "${AGENTS_STATE:-.}/msg"; return ;;
   esac
   if [ -n "$did" ]; then
+    # The message takes the box's first line for 3s (the tick leaves it be),
+    # and the lines under it stay: the box keeps its height, the list its place.
+    [ -z "${AGENTS_STATE:-}" ] || : >"$AGENTS_STATE/msg"
+    foot "$row"; case "$FOOT" in (*$'\n'*) did+="$R"$'\n'"${FOOT#*$'\n'}" ;; esac
     printf 'execute-silent[(sleep 3; curl -fs -XPOST localhost:$FZF_PORT -d %s) >/dev/null 2>&1 &]' "'transform:$self --key restore'"
     printf '+change-footer:%s' "$did$R"
-  else printf 'change-footer:%s' "$AGENTS_FOOTER"
+  else foot "$row"; printf 'change-footer:%s' "$FOOT"
   fi
 }
 
@@ -988,15 +1225,7 @@ ping() {
 # hint, the dock's (- for none). @agents_panel_key_<action> moves one; an
 # empty one is left out, unbound. fzf splits its lists on , and its binds on
 # :, so a key with either keeps its default (the doctor says so).
-keymap() {
-  local k v
-  while read -r -a k; do
-    if v="$(tmux show -gv "@agents_panel_key_${k[0]}" 2>/dev/null)"; then
-      case "$v" in *[,:]*) ;; *) k[1]="$v" ;; esac
-    fi
-    [ -z "${k[1]}" ] || printf '%s %s %s %s\n' "${k[@]}"
-  done <<'KEYS'
-approve   y approve   approve
+KEYS='approve   y approve   approve
 always    Y always    always
 deny      N deny      deny
 message   m message   msg
@@ -1012,79 +1241,140 @@ diff      d diff      diff
 close     q hide      hide
 reload    r -         -
 down      j -         -
-up        k -         -
-KEYS
+up        k -         -'
+keymap() {
+  local k v a i=0 names=() q=() line cur=''
+  # One tmux call asks for them all: each action's name, then its option,
+  # which prints a line (an empty one too) only when it is set.
+  while read -r a _; do names+=("$a"); q+=(display -p "=$a" \; show -gqv "@agents_panel_key_$a" \;); done <<<"$KEYS"
+  while IFS= read -r line; do
+    if [ "$line" = "=${names[i]:-}" ]; then cur="${names[i]:-}"; i=$(( i + 1 ))
+    elif [ -n "$cur" ]; then printf -v "KEY_$cur" '%s' "=$line"; fi
+  done <<<"$(tmux "${q[@]}" display -p = 2>/dev/null || true)"
+  while read -r -a k; do
+    v="KEY_${k[0]}"; v="${!v:-}"
+    case "$v" in ''|*[,:]*) ;; *) k[1]="${v#=}" ;; esac
+    [ -z "${k[1]}" ] || printf '%s %s %s %s\n' "${k[@]}"
+  done <<<"$KEYS"
+}
+
+# where PANE: the peek's label: the view it shows (d flips it), the pane, and
+# its folder, cut from the left to fit: a path's end tells two apart.
+where() {
+  is_pane "${1:-}" || return 0
+  local v=screen a p w tilde='~'   # bash 3.2 keeps the \ of a \~ replacement
+  [ ! -f "${AGENTS_STATE:-}/diff" ] || v='diff'
+  IFS='|' read -r a p <<<"$(tmux display -p -t "$1" '#{session_name}:#{window_index}.#{pane_index}|#{pane_current_path}' 2>/dev/null)"
+  [ -n "$a" ] || return 0
+  p="${p/#$HOME/$tilde}"
+  w=$(( ${FZF_PREVIEW_COLUMNS:-80} - ${#v} - ${#a} - 10 )); [ "$w" -ge 8 ] || w=8
+  [ "${#p}" -le "$w" ] || p="…${p:${#p}-w+1}"
+  printf ' %s · %s  %s ' "$v" "$a" "$p"
 }
 
 panel() {
   command -v fzf >/dev/null 2>&1 || die "fzf not found (brew install fzf)"
-  local watch="${1:-}" enter new preview hint_col=2 start=''   # keymap's column of hints
+  local watch="${1:-}" enter new preview hint_col=2   # keymap's column of hints
+  AGENTS_STATE="$(mktemp -d "${TMPDIR:-/tmp}/agent-corral.XXXXXX")"
+  # On the way out, behind the panel's back: its popup closes as this exits.
+  # The signal wakes this panel's waiter so it sees fzf gone and exits now,
+  # not on the next state change; any other open panel just stages a refresh.
+  # (Its terminal's hangup would cut it short.)
+  trap '(trap "" HUP; tmux wait-for -S agents; rm -rf "$AGENTS_STATE") >/dev/null 2>&1 </dev/null &' EXIT
+  # shellcheck disable=SC2154   # palette sets pal: what tmux said
+  export AGENTS_STATE AGENTS_PAL="$pal"
   # The docked panel is narrow, so its key hints are shorter, and fewer.
   if [ "$watch" = watch ]; then
-    start="execute-silent(tmux set -p -t \$TMUX_PANE @agents_state \$AGENTS_STATE)+"
+    tmux set -p -t "$TMUX_PANE" @agents_state "$AGENTS_STATE" 2>/dev/null || true   # for --ping
     enter="execute-silent($self --jump {1} stay)"
     new="execute(${self%/*}/agents-new stay --at {1})+track-current+reload-sync($self --list0)"
-    preview='down,40%,follow,border-rounded'
+    preview='down,40%,follow,noinfo,border-rounded'
     hint_col=3
   else
     export AGENTS_SIDE=1
     enter="become($self --jump {1})"
     new="become(${self%/*}/agents-new --at {1})"
-    preview='right,55%,follow,border-rounded'
+    preview='right,55%,follow,noinfo,border-rounded'
   fi
-  AGENTS_STATE="$(mktemp -d "${TMPDIR:-/tmp}/agent-corral.XXXXXX")"
-  trap 'rm -rf "$AGENTS_STATE"' EXIT
-  # shellcheck disable=SC2154   # palette sets pal: what tmux said
-  export AGENTS_STATE AGENTS_PAL="$pal"
-  # The peek's label says which view it shows (d flips it), then names the pane.
-  local label='case {1} in %*) v=screen; [ -f "$AGENTS_STATE/diff" ] && v=diff; tmux display -p -t {1} " $v · #{session_name}:#{window_index}.#{pane_index}  #{pane_current_path} " ;; esac'
 
-  # The binds, footer and the lock below all come from keymap. The footer
+  # The binds, the keys box and the lock below all come from keymap. The box
   # puts each group of hints on a line of its own: the selected agent, the
-  # agents, the panel. A group too wide for the list wraps rather than run off.
-  local a k hint footer='' fl=0 fw g=1 gk lock='' binds=()
-  fw="$( (stty size </dev/tty) 2>/dev/null || true)"; fw=$(( ${fw#* } + 0 ))
+  # agents, the panel. A group too wide for the list wraps rather than run
+  # off. It comes in a copy per context (see context), F, the same but for
+  # which hints are lit: one the cursor's row can't take is faint, and the
+  # rest never move.
+  local a k hint fl=0 fw tw g=1 gk lock='' binds=() when i F=('' '' '' '' '' '' '' '') ctxs=(all input running rest head group none off) under
+  tw="$( (stty size </dev/tty) 2>/dev/null || true)"; tw=$(( ${tw#* } + 0 )); fw=$tw
   # The popup's list is what the 55% preview leaves; 6 is the box's borders, padding and fzf's indent.
   [ "$watch" = watch ] || fw=$(( fw - fw * 55 / 100 ))
   fw=$(( fw - 6 )); [ "$fw" -gt 0 ] || fw=200
-  addhint() {
+  newline() { [ "$fl" -eq 0 ] || { for i in 0 1 2 3 4 5 6 7; do F[i]="${F[i]%  }"$'\n'; done; fl=0; }; }
+  addhint() {   # key, hint, the contexts it works in (none named: all of them)
     local n=$(( ${#1} + ${#2} + 3 ))
-    if [ "$fl" -gt 0 ] && [ $(( fl + n - 2 )) -gt "$fw" ]; then footer="${footer%  }"$'\n'; fl=0; fi
-    footer+="$B$TEXT$1$UB$DIM $2  "; fl=$(( fl + n ))
+    [ $(( fl + n - 2 )) -le "$fw" ] || newline
+    for i in 0 1 2 3 4 5 6 7; do
+      case " ${3:-${ctxs[i]}} all " in
+        (*' off all ') F[i]+=$'\033[2m'"$DIM$1 $2$UB  " ;;
+        (*" ${ctxs[i]} "*) F[i]+="$B$TEXT$1$UB$DIM $2  " ;;
+        (*) F[i]+=$'\033[2m'"$DIM$1 $2$UB  " ;;
+      esac
+    done
+    fl=$(( fl + n ))
   }
-  newline() { [ "$fl" -eq 0 ] || { footer="${footer%  }"$'\n'; fl=0; }; }
-  addhint ↵ jump
+  addhint ↵ jump 'input running rest'
   while read -r -a k; do
-    a="${k[0]}"
+    a="${k[0]}" when=''
     case "$a" in approve|always|deny|message|interrupt) gk=1 ;; rename|regroup|kill|new) gk=2 ;; *) gk=3 ;; esac
     if [ "$gk" -gt "$g" ]; then newline; [ "$gk" = 3 ] && addhint / filter; g=$gk; fi
     case "$a" in
-      approve|always|deny) binds+=(--bind="${k[1]}:execute-silent($self --$a {1})+track-current+reload-sync($self --list0)") ;;
+      approve|always|deny) when=input ;;
+      message)   when='running rest' ;;
+      interrupt) when=running ;;
+      rename)    when='input running rest head group' ;;
+      regroup)   when='input running rest' ;;
+      kill)      when='input running rest group' ;;
+    esac
+    case "$a" in
+      approve|always|deny|interrupt) binds+=(--bind="${k[1]}:transform($self --key $a {1} {3})") ;;
       message)   binds+=(--bind="${k[1]}:transform($self --key m {1} {3})") ;;
       rename)    binds+=(--bind="${k[1]}:transform($self --key n {1})") ;;
       regroup)   binds+=(--bind="${k[1]}:transform($self --key G {1})") ;;
-      interrupt) binds+=(--bind="${k[1]}:execute-silent($self --interrupt {1})") ;;
       kill)      binds+=(--bind="${k[1]}:transform($self --key d {1})") ;;
       new)       binds+=(--bind="${k[1]}:$new") ;;
       group|idle) binds+=(--bind="${k[1]}:execute-silent($self --$a)+track-current+reload-sync($self --list0)") ;;
-      preview)   binds+=(--bind="${k[1]}:toggle-preview+transform-preview-label:$label") ;;
-      diff)      binds+=(--bind="${k[1]}:transform($self --view)+show-preview+refresh-preview+transform-preview-label:$label") ;;
+      preview)   binds+=(--bind="${k[1]}:toggle-preview+bg-transform-preview-label($self --where {1})") ;;
+      diff)      binds+=(--bind="${k[1]}:transform($self --view)+show-preview+refresh-preview+transform-preview-label($self --where {1})") ;;
       close)     binds+=(--bind="${k[1]}:abort") ;;
       reload)    binds+=(--bind="${k[1]}:track-current+reload-sync($self --list0)") ;;
       down|up)   binds+=(--bind="${k[1]}:$a") ;;
     esac
     lock+="${k[1]},"
     hint="${k[hint_col]}"
-    [ "$hint" = - ] || addhint "${k[1]}" "$hint"
+    [ "$hint" = - ] || addhint "${k[1]}" "$hint" "$when"
   done < <(keymap)
   [ "$g" = 3 ] || { newline; addhint / filter; }
+  for i in 1 2 3 4 5 6; do export "AGENTS_FOOT_${ctxs[i]}=${F[i]%  }"; done
+  # While the filter or a field is open the keys type, so the box's first line
+  # says what ↵ and esc do there, over the rest of it with nothing lit (off).
+  under="${F[7]%  }"; under="$R"$'\n'"${under#*$'\n'}"
+  local H   # hints <key> <hint>...: sets H, a line of them
+  hints() { H=''; while [ $# -gt 0 ]; do H+="$B$TEXT$1$UB$DIM $2  "; shift 2; done; H="${H%  }"; }
+  hints ↵ jump esc close // 'clear and close'
+  export AGENTS_FOOT_field="$under" AGENTS_FOOT_filter="$H$under"
 
   # Stage a refresh for the tick to apply: at once when agent-state signals
   # the agents channel, and every 10s, after a sweep for agents that died
-  # without a word. Each loop ends on its first check after fzf has gone.
+  # without a word. A signal's refresh asks git nothing (see rows), and pokes
+  # the tick to apply it now: fzf drops a poke now and then, and its own timer
+  # has the refresh within 0.2s when it does. The 10s one brings the diff
+  # stats, as does the first, with the first sweep, as the panel opens, behind
+  # its first list, which waits on neither. Each loop ends on its first look
+  # for fzf after it has gone. (\{1}: fzf fills it in as the poke lands, not
+  # as these loops start.)
   local sweep="'${self%/*}/agent-state' sweep" stage="'$self' --stage"
   local alive="curl -fs -XPOST localhost:\$FZF_PORT -d ignore"
-  local tick="(while sleep 10 && $sweep && $stage && $alive; do :; done) >/dev/null 2>&1 & (while tmux wait-for agents && $stage && $alive; do :; done) >/dev/null 2>&1 &"
+  local poke="curl -fs -XPOST localhost:\$FZF_PORT -d 'bg-transform($self --tick \\{1})'"
+  local tick="($sweep; $stage live; while sleep 10 && $alive && $sweep && $stage live; do :; done) >/dev/null 2>&1 & (while tmux wait-for agents && $stage && $poke; do :; done) >/dev/null 2>&1 &"
 
   # While the filter is open the action keys type. While a field is, ↑↓ stay
   # put too, so the row being written to can't change underneath.
@@ -1094,55 +1384,67 @@ panel() {
   # m, n and d label the field with what it does and to whom, d's in amber.
   # Each label is set in the background: fzf drops a label change in the same
   # chain as show-input.
-  local ask="unbind($lock)+disable-search+change-query()+show-input+change-prompt(remove? [Y/n] )" yes="$B${TEXT}y ↵$UB$DIM remove  $B${TEXT}n esc$UB$DIM keep$R"
+  local ask="unbind($lock)+disable-search+change-query()+show-input+change-prompt(remove? [Y/n] )" yes hm hn
+  hints 'y ↵' remove 'n esc' keep; yes=$H
+  hints ↵ send esc cancel; hm=$H
+  hints ↵ rename esc cancel; hn=$H
   local close="+clear-query+enable-search+hide-input+change-prompt(⌕ )+change-input-label( filter )+rebind($lock)+track-current+reload-sync($self --list0)"
-  export AGENTS_ENTER="$enter" AGENTS_FOOTER="${footer%  }" \
-    AGENTS_M="$open+change-footer(${DIM}↵ send  esc cancel${R})+bg-transform-input-label($self --key message {3})+change-query()" \
-    AGENTS_N="$open+change-footer(${DIM}↵ rename  esc cancel${R})+bg-transform-input-label($self --key rename {3} {1})+transform-query(printf %s {3})" \
+  export AGENTS_ENTER="$enter" AGENTS_FOOTER="${F[0]%  }" \
+    AGENTS_M="$open+change-footer($hm$under)+bg-transform-input-label($self --key message {3})+change-query()" \
+    AGENTS_N="$open+change-footer($hn$under)+bg-transform-input-label($self --key rename {3} {1})+transform-query(printf %s {3})" \
     AGENTS_G="$open+transform-footer($self --key gfoot)+bg-transform-input-label($self --key group {3})+transform-query(tmux display -p -t {1} '#{@agent_group}')" \
-    AGENTS_D="$ask+change-footer($yes)+bg-transform-input-label($self --key kill {3})" \
-    AGENTS_DG="$ask+change-footer($yes$DIM  its agents stay$R)+bg-transform-input-label($self --key kill {3} {1})" \
+    AGENTS_D="$ask+change-footer($yes$under)+bg-transform-input-label($self --key kill {3})" \
+    AGENTS_DG="$ask+change-footer($yes$DIM  its agents stay$under)+bg-transform-input-label($self --key kill {3} {1})" \
     AGENTS_W="$ask+transform-footer($self --key remove)+bg-transform-input-label($self --key wt)"
 
-  # The first list loads through reload so it, too, sees $FZF_COLUMNS.
+  # The first paint, whole: the list, its summary, the title and the keys box
+  # for the cursor's row are worked out here, at the terminal's own width, and
+  # fzf starts on them (--sync), so nothing lands late and pushes the rest
+  # about. Grouped, the cursor starts on the first agent, not its heading.
+  local pos cur='' n=1 gen=0 hdr lbl FOOT ctx
+  NUL=1 list >"$AGENTS_STATE/first"
+  pos="$(key first)"
+  [ -z "$pos" ] || { n="${pos#pos(}"; n="${n%)}"; }
+  i=0; while IFS="$US" read -r _ _ cur _; do i=$(( i + 1 )); [ "$i" -lt "$n" ] || break; done <"$AGENTS_STATE/rows"
+  context "$cur"; echo "$ctx" >"$AGENTS_STATE/ctx"; foot
+  hdr="$(header)"; lbl="$(label)"
+  read -r gen _ 2>/dev/null <"$AGENTS_STATE/sum" || true
+  echo "$gen" >"$AGENTS_STATE/seen"
+  [ "$watch" = watch ] && n=$(( tw - 4 )) || n=$(( tw * 55 / 100 - 4 ))
+
+  # Its pane or popup goes when the panel does: left drawn until then, it
+  # goes in one cut, with no blank frame first. A bare terminal gets its
+  # screen back.
+  local stay=(); { [ "$watch" != watch ] && [ -z "${AGENTS_POPUP:-}" ]; } || stay=(--no-clear)
   # shellcheck disable=SC2154   # palette sets the colours
-  fzf </dev/null \
-    --ansi --read0 --no-input --no-sort --layout=reverse --cycle \
+  fzf <"$AGENTS_STATE/first" ${stay[@]+"${stay[@]}"} \
+    --ansi --read0 --sync --no-input --no-sort --layout=reverse --cycle \
     --delimiter=$'\t' --with-nth=2 --id-nth=1 \
-    --listen --bind "start:${start}transform-header-label($self --label)+execute-silent($sweep)+reload-sync($self --list0)+execute-silent:$tick" \
-    --bind "every(0.2):bg-transform($self --tick)" \
-    --bind "load:transform($self --key first)+unbind(load)" \
-    --bind "resize:execute-silent($self --stage)" \
-    --header=' ' --header-first --header-border=rounded --header-label=' agent-corral ' --header-label-pos=0 \
+    --listen --bind "start:${pos:+$pos+}execute-silent:$tick" \
+    --bind "every(0.2):bg-transform($self --tick {1})" \
+    --bind "resize:execute-silent(('$self' --stage) >/dev/null 2>&1 &)" \
+    --header="${hdr:- }" --header-first --header-border=rounded --header-label="$lbl" --header-label-pos=0 \
     --input-border=rounded --input-label=' filter ' --input-label-pos=3 --prompt='⌕ ' \
     --list-border=rounded --list-label=' agents ' --list-label-pos=3 \
     --info=hidden --pointer='▌' --gutter=' ' --highlight-line \
-    --footer="${footer%  }" \
+    --footer="$FOOT" \
     --footer-border=rounded --footer-label=' keys ' --footer-label-pos=3 \
     --preview="case {1} in %*) if [ -f \"\$AGENTS_STATE/diff\" ]; then '$self' --diff {1}; else tmux capture-pane -pe -J -t {1} -S -80 | awk '{l[NR]=\$0} NF{n=NR} END{for(i=1;i<=n;i++)print l[i]}'; fi ;; esac" \
-    --preview-window="$preview" \
-    --bind="focus:transform-preview-label:$label" \
+    --preview-window="$preview" --preview-label="$(FZF_PREVIEW_COLUMNS=$n where "$cur")" --preview-label-pos=3 \
+    --bind="focus:bg-transform-preview-label($self --where {1})" \
     --color="fg:$tc,bg:$bgc,fg+:255,bg+:236,hl:$bc,hl+:$bc" \
-    --color="border:$fc,label:$bc,preview-border:$fc,preview-label:$dc,footer-border:$fc" \
+    --color="border:$fc,label:$bc,preview-border:$fc,preview-label:$dc,footer-border:$fc,footer:$dc" \
     --color="list-border:$fc,header-border:$fc,input-border:$fc,list-label:$dc,input-label:$dc,footer-label:$dc" \
     --color="pointer:$bc,marker:$bc,gutter:-1,info:$dc,header:$tc" \
     --color="prompt:$bc,query:255" \
     --bind="enter:transform($self --key enter {1} {3})$close" \
-    --bind="esc:transform($self --key esc)$close" \
+    --bind="esc:transform($self --key esc {1})$close" \
     --bind="change:transform($self --key change)" \
-    --bind="/:transform($self --key slash)+transform($self --key shut)" \
+    --bind="/:transform($self --key slash)+transform($self --key shut {1})" \
     --bind="tab:transform($self --key tab)" \
     ${binds[@]+"${binds[@]}"} \
     >/dev/null || true
-  # Wake this panel's waiter so it sees fzf gone and exits now, not on the
-  # next state change; any other open panel just stages one refresh.
-  tmux wait-for -S agents 2>/dev/null || true
 }
-
-# nul: --list as the panel reads it. Every group heading but the first gets
-# a blank line above it, inside its own item, so the gap before each group is
-# no row j and k have to stop on.
-nul() { awk 'NR > 1 && /^-[^\t]/ { sub(/\t/, "\t\037") } 1' | tr '\n\037' '\0\n'; }
 
 case "${1:-}" in
   '')          panel ;;
@@ -1150,12 +1452,16 @@ case "${1:-}" in
   --list)      list ;;
   --list0|--apply)   # tick holds the frames until this is in
                s="${AGENTS_STATE:-}"; [ -z "$s" ] || { read -r f 2>/dev/null <"$s/frame" || f=0; echo "${f:-0}" >"$s/listing"; }
-               if [ "$1" = --list0 ]; then list | nul
+               if [ "$1" = --list0 ]; then NUL=1 list
                # taken: the staged rows, moved aside so a --stage meanwhile starts a new next
-               else mv "$s/next" "$s/taken" 2>/dev/null && keep "$(cat "$s/taken")"; list cached | nul; fi
+               else mv "$s/next" "$s/taken" 2>/dev/null && keep "$(cat "$s/taken")"; NUL=1 list cached; fi
                [ -z "$s" ] || rm -f "$s/listing" ;;
-  --frame)     list cached | nul ;;
-  --stage)     r="$(rows)" && printf '%s\n' "$r" >"$AGENTS_STATE/next.$$" && mv "$AGENTS_STATE/next.$$" "$AGENTS_STATE/next" ;;
+  --frame)     NUL=1 list cached ;;
+  # live: the 10s loop's own, which first asks git for the diff stats and
+  # keeps them (see rows). The rows staged are read after, and fast, so they
+  # are never older than a refresh a state change staged meanwhile.
+  --stage)     [ -z "${2:-}" ] || live=1 rows >/dev/null
+               r="$(rows)" && printf '%s\n' "$r" >"$AGENTS_STATE/next.$$" && mv "$AGENTS_STATE/next.$$" "$AGENTS_STATE/next" ;;
   --header)    header ;;
   # The group, field 10, is left off when empty, so a record without one keeps its nine fields.
   --rows)      nostat=1 rows | cut -d"$US" -f1-10 | sed "s/$US\$//" | tr "$US" '\t' ;;
@@ -1170,8 +1476,11 @@ case "${1:-}" in
   --jump)      jump "${2:-}" "${3:-}" ;;
   --next)      next ;;
   --click)     click ;;
-  --approve|--always|--deny)   answer "${2:-}" "${1#--}" ;;
-  --interrupt) interrupt "${2:-}" ;;
+  --approve|--always|--deny|--interrupt)
+               # shellcheck disable=SC2059   # why is act's format
+               if act "${2:-}" "${1#--}"; then TMUX_PANE="$2" "${self%/*}/agent-state" "$to" "$agent" </dev/null
+               elif [ -n "$why" ]; then printf -v why "$why" 'that one'; tmux display-message "agents: $why"; fi ;;
+  --where)     where "${2:-}" ;;
   --message)   shift; message "$@" ;;
   --rename)    shift; rename "$@" ;;
   --regroup)   shift; regroup "$@" ;;
