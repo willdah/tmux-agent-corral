@@ -148,6 +148,16 @@ TMUX_PANE=$c "$here/src/agent-state" running </dev/null
 # Codex's PermissionRequest gives its reason as tool_input.description.
 TMUX_PANE=$c "$here/src/agent-state" input codex <<<'{"tool_input":{"command":"make","description":"run make?"}}'
 [ "$(t display -p -t "$c" '#{@agent_note}')" = 'run make?' ] || fail "codex hook note: $(t display -p -t "$c" '#{@agent_note}')"
+# Antigravity's PreToolUse on ask_question gives its question text, and Stop
+# with USER_CANCELED marks idle rather than done.
+TMUX_PANE=$c "$here/src/agent-state" running agy </dev/null
+TMUX_PANE=$c "$here/src/agent-state" input agy <<<'{"toolCall":{"name":"ask_question","args":{"questions":[{"question":"pick one?"}]}}}'
+[ "$(t display -p -t "$c" '#{@agent_note}')" = 'pick one?' ] || fail "agy hook note: $(t display -p -t "$c" '#{@agent_note}')"
+TMUX_PANE=$c "$here/src/agent-state" running agy </dev/null
+TMUX_PANE=$c "$here/src/agent-state" done agy <<<'{"terminationReason":"USER_CANCELED"}'
+[ "$(t display -p -t "$c" '#{@agent_state} #{@agent}')" = 'idle agy' ] || fail "agy cancel did not mark idle: $(t display -p -t "$c" '#{@agent_state} #{@agent}')"
+TMUX_PANE=$c "$here/src/agent-state" done agy <<<'{"terminationReason":"NO_TOOL_CALL"}'
+[ "$(t display -p -t "$c" '#{@agent_state} #{@agent}')" = 'done agy' ] || fail "agy normal stop did not mark done: $(t display -p -t "$c" '#{@agent_state} #{@agent}')"
 TMUX_PANE=$c "$here/src/agent-state" input <<<"$ask"; TMUX_PANE=$c "$here/src/agent-state" clear </dev/null
 [ -z "$(t display -p -t "$c" '#{@agent_note}#{@agent_note_auto}')" ] || fail "clear kept the note"
 # A pull request: the tool call that creates one leaves its URL on the pane,
@@ -551,10 +561,12 @@ t select-pane -t "$c" -T 'GitHub Copilot'
 "$here/src/agents" --list | grep "^$c" | grep -q $'1;38;2;133;52;243mc.*mwork' || fail "copilot row"
 TMUX_PANE=$c "$here/src/agent-state" done codex </dev/null
 "$here/src/agents" --list | grep "^$c" | grep -q $'1;38;2;16;163;127m⬡' || fail "codex row"
+TMUX_PANE=$c "$here/src/agent-state" input agy </dev/null
+"$here/src/agents" --list | grep "^$c" | grep -q $'1;38;2;49;134;255mΛ' || fail "agy row"
 TMUX_PANE=$c "$here/src/agent-state" running gemini </dev/null
 "$here/src/agents" --list | grep "^$c" | grep -q $'1;38;2;66;133;244m✦' || fail "gemini row"
 # How each new harness takes a first prompt, stops, and answers a dialog.
-for ad in 'codex|--|Escape|a|n' 'gemini|-i|Escape||Escape'; do
+for ad in 'codex|--|Escape|a|n' 'agy|-i|Escape||Escape' 'gemini|-i|Escape||Escape'; do
   [ "$(. "$here/src/common.sh"; adapter "${ad%%|*}" && echo "${ad%%|*}|$PROMPT|$INTERRUPT|$APPROVE_ALWAYS|$DENY")" = "$ad" ] || fail "adapter ${ad%%|*}"
 done
 TMUX_PANE=$c "$here/src/agent-state" done pi </dev/null
@@ -1148,7 +1160,8 @@ t set -gu @agents_groups; t kill-pane -t "$ng"
 # default leads, then its harness's others, then the other harnesses', then
 # those of none.
 printf '#!/bin/sh\nprintf "ran:aider"; printf "[%%s]" "$@"; echo\nexec sleep 600\n' >"$tmp/bin/aider"; chmod +x "$tmp/bin/aider"
-t set -g @agents_launch_claude '' \; set -g @agents_launch_pi '' \; set -g @agents_launch_codex '' \; set -g @agents_launch_gemini '' \
+printf '#!/bin/sh\nprintf "ran:agy"; printf "[%%s]" "$@"; echo\nexec sleep 600\n' >"$tmp/bin/agy"; chmod +x "$tmp/bin/agy"
+t set -g @agents_launch_claude '' \; set -g @agents_launch_pi '' \; set -g @agents_launch_codex '' \; set -g @agents_launch_agy '' \; set -g @agents_launch_gemini '' \
   \; set -g @agents_launch_copilot "$tmp/bin/copilot" \
   \; set -g @agents_launch_yolo "$tmp/bin/claude --yolo" \
   \; set -g @agents_launch_hr "env HR=1 $tmp/bin/copilot" \
@@ -1163,12 +1176,13 @@ zz		$tmp/bin/aider --model claude"
 nr2="$(new --dir "$proj" --agent hr --prompt go)"; said "$nr2" 'ran:copilot[-i][go]'
 nr3="$(new --dir "$proj" --agent zz --prompt go)"; said "$nr3" 'ran:aider[--model][claude][--][go]'   # an argument names no harness
 nr4="$(new --dir "$proj" --prompt go)"; said "$nr4" 'ran:copilot[-i][go]'   # the default
+nr5="$(new --dir "$proj" --agent "$tmp/bin/agy" --prompt go)"; said "$nr5" 'ran:agy[-i][go]'
 new --dir "$proj" --agent gone 2>/dev/null && fail "agents-new took a profile not on PATH"
 cp "$tmp/bin/aider" "$tmp/bin/pi"   # on PATH, so only hiding can refuse it
 PATH="$tmp/bin:$PATH" new --dir "$proj" --agent pi 2>/dev/null && fail "agents-new started a hidden profile"
-for o in claude pi copilot codex gemini yolo hr zz gone default; do t set -gu "@agents_launch_$o"; done
+for o in claude pi copilot codex agy gemini yolo hr zz gone default; do t set -gu "@agents_launch_$o"; done
 t source-file "$here/agents.tmux"
-for q in $nr $nr2 $nr3 $nr4; do t kill-pane -t "$q"; done
+for q in $nr $nr2 $nr3 $nr4 $nr5; do t kill-pane -t "$q"; done
 new --dir "$proj" --branch x --agent "$tmp/bin/claude" 2>/dev/null && fail "agents-new made a branch outside a repo"
 git init -q "$tmp/up"; G() { git -C "$1" -c user.name=t -c user.email=t@t -c commit.gpgsign=false "${@:2}"; }
 G "$tmp/up" commit -q --allow-empty -m up
@@ -1257,20 +1271,36 @@ grep -qE -- '-T prefix a +display-popup .*-h "?100%"? -w "?120"? ' <<<"$kb" || f
 kb="$(keys \; set -g @agents_popup_height 85%)"
 grep -qE -- '-T prefix a +display-popup .*-h "?85%"? -w "?100%"? ' <<<"$kb" || fail "@agents_popup_height not used: $kb"
 
+# has_agent: agy and gemini share ~/.gemini, so an agy-only ~/.gemini must not
+# trigger gemini, while ~/.gemini/settings.json still detects legacy gemini.
+ha="$tmp/agyonly"; mkdir -p "$ha/.gemini/antigravity-cli"
+(PATH=/usr/bin:/bin HOME="$ha"; . "$here/src/common.sh"; has_agent agy) || fail "has_agent missed agy config dir"
+(PATH=/usr/bin:/bin HOME="$ha"; . "$here/src/common.sh"; has_agent gemini) && fail "has_agent falsely matched gemini on an agy-only ~/.gemini"
+printf '{}\n' >"$ha/.gemini/settings.json"
+(PATH=/usr/bin:/bin HOME="$ha"; . "$here/src/common.sh"; has_agent gemini) || fail "has_agent missed gemini settings.json"
+
 # install.sh, in a throwaway home with no tmux server to reload: the tmux.conf
 # block goes in once, and --remove takes out only that.
-# Every harness looks installed, and Claude, Codex and Gemini already have a
-# hook of the user's own that must survive both.
-h="$tmp/home"; mkdir -p "$h/.claude" "$h/.copilot" "$h/.pi" "$h/.codex" "$h/.gemini"; printf 'set -g mouse on\n' >"$h/.tmux.conf"
+# Every harness looks installed, and Claude, Codex, Antigravity and Gemini
+# already have a hook of the user's own that must survive both.
+h="$tmp/home"; mkdir -p "$h/.claude" "$h/.copilot" "$h/.pi" "$h/.codex" "$h/.gemini/antigravity-cli" "$h/.gemini/config"; printf 'set -g mouse on\n' >"$h/.tmux.conf"
 mine='{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo mine"}]}]}}'
+amine='{"my-lint":{"PostToolUse":[{"matcher":"run_command","hooks":[{"type":"command","command":"echo lint"}]}]}}'
 gmine='{"security":{"auth":1},"hooks":{"AfterAgent":[{"hooks":[{"type":"command","command":"echo mine"}]}]}}'
 printf '%s\n' "$mine" >"$h/.claude/settings.json"; printf '%s\n' "$mine" >"$h/.codex/hooks.json"
+printf '%s\n' "$amine" >"$h/.gemini/config/hooks.json"
 printf '%s\n' "$gmine" >"$h/.gemini/settings.json"; printf 'notify = ["mine"]\n' >"$h/.codex/config.toml"
 inst() { out="$(env -u TMUX -u CODEX_HOME HOME="$h" TMUX_TMPDIR="$tmp" "$here/install.sh" "$@" 2>&1)" || fail "install.sh $*: $out"; }
 ours() { jq '[.hooks[][].hooks[] | select(.command | test("agent-state"))] | length' "${1:-$h/.claude/settings.json}"; }
 inst; inst
 [ "$(ours "$h/.codex/hooks.json")" = 7 ] || fail "codex hooks: want 7 of ours after two installs, got $(ours "$h/.codex/hooks.json")"
 [ "$(ours "$h/.gemini/settings.json")" = 9 ] || fail "gemini hooks: want 9 of ours after two installs, got $(ours "$h/.gemini/settings.json")"
+jq -e '.["my-lint"].PostToolUse[0].hooks[0].command == "echo lint"' "$h/.gemini/config/hooks.json" >/dev/null || fail "install dropped the user's agy hook"
+jq -e '.["tmux-agent-corral"] | (.SessionStart[0].command | test(" idle agy")) and (.PreInvocation[0].command | test(" running agy")) and (.PreToolUse[0] | .matcher == "ask_question" and (.hooks[0].command | test(" input agy"))) and (.PostToolUse[0] | .matcher == "*" and (.hooks[0].command | test(" running agy"))) and (.Stop[0].command | test(" done agy"))' "$h/.gemini/config/hooks.json" >/dev/null || fail "agy hooks: $(jq -c '.["tmux-agent-corral"]' "$h/.gemini/config/hooks.json")"
+# Every installed agy hook command must emit valid JSON on stdout.
+while IFS= read -r hc; do
+  TMUX_PANE='' sh -c "$hc" </dev/null | jq -e 'type == "object"' >/dev/null || fail "agy hook command did not emit a JSON object: $hc"
+done < <(jq -r '.["tmux-agent-corral"] | to_entries[] | select(.value | type == "array") | .value[] | ((.command // empty), (.hooks[]?.command // empty))' "$h/.gemini/config/hooks.json")
 jq -e '.hooks.Interrupt[0].hooks[0] | .timeout == 3 and (.command | endswith("agent-state\" idle codex"))' "$h/.codex/hooks.json" >/dev/null || fail "codex Interrupt hook: $(jq -c .hooks.Interrupt "$h/.codex/hooks.json")"
 jq -e '.hooks.Notification[0] | .matcher == "ToolPermission" and .hooks[0].timeout == 5000 and (.hooks[0].command | endswith(" input gemini"))' "$h/.gemini/settings.json" >/dev/null || fail "gemini Notification hook: $(jq -c .hooks.Notification "$h/.gemini/settings.json")"
 jq -e '.hooks.AfterAgent[] | select(.hooks[0].command == "echo mine")' "$h/.gemini/settings.json" >/dev/null || fail "install dropped the user's gemini hook"
@@ -1287,10 +1317,13 @@ jq -e '.hooks.Stop[] | select(.hooks[0].command == "echo mine")' "$h/.claude/set
 [ "$(readlink "$h/.copilot/hooks/agent-state.json")" = "$h/.config/tmux/agents/harnesses/copilot/hooks.json" ] || fail "install.sh did not link the copilot hooks"
 [ "$(readlink "$h/.pi/agent/extensions/agent-state.ts")" = "$h/.config/tmux/agents/harnesses/pi/extension.ts" ] || fail "install.sh did not link the pi extension"
 jq empty "$here/harnesses/copilot/hooks.json" || fail "harnesses/copilot/hooks.json is not valid JSON"
-# doctor, on that install and this server: all good; then each break is named.
+# doctor, on that install and this server: all good (except the expected
+# deprecation warning for legacy gemini); then each break is named.
 doc() { out="$(NO_COLOR=1 HOME="$h" CODEX_HOME='' "$here/src/doctor" 2>&1)"; }
 doc || fail "doctor failed on a good install: $out"
-case "$out" in *fail*|*warn*) fail "doctor complained about a good install: $out" ;; esac
+case "$out" in *'warn gemini: Gemini CLI is deprecated in favor of Antigravity CLI (agy)'*) ;; *) fail "doctor did not warn about deprecated gemini: $out" ;; esac
+rest="$(grep -v '^warn gemini: Gemini CLI is deprecated' <<<"$out")"
+case "$rest" in *fail*|*warn*) fail "doctor complained about a good install: $out" ;; esac
 ag="$(t new-window -d -P -F '#{pane_id}' -t side: "bash -c 'exec -a claude sleep 600'")"
 doc; case "$out" in *"warn $ag "*"runs claude but reports nothing"*) ;; *) fail "doctor missed a silent agent: $out" ;; esac
 TMUX_PANE=$ag "$here/src/agent-state" running </dev/null
@@ -1341,12 +1374,17 @@ doc || :; case "$out" in *"warn codex: Codex hasn't trusted the hooks for Interr
 jq '.hooksConfig.enabled = false' "$h/.gemini/settings.json" >"$tmp/s.json" && mv "$tmp/s.json" "$h/.gemini/settings.json"
 doc && fail "doctor passed gemini hooks turned off"; case "$out" in *"fail gemini: hooksConfig.enabled is off"*) ;; *) fail "doctor on gemini's switch: $out" ;; esac
 jq 'del(.hooksConfig)' "$h/.gemini/settings.json" >"$tmp/s.json" && mv "$tmp/s.json" "$h/.gemini/settings.json"
+jq '.["tmux-agent-corral"].enabled = false' "$h/.gemini/config/hooks.json" >"$tmp/s.json" && mv "$tmp/s.json" "$h/.gemini/config/hooks.json"
+doc && fail "doctor passed disabled agy hooks"; case "$out" in *"fail agy: tmux-agent-corral is disabled"*) ;; *) fail "doctor on disabled agy hooks: $out" ;; esac
+jq 'del(.["tmux-agent-corral"].enabled, .["tmux-agent-corral"].Stop)' "$h/.gemini/config/hooks.json" >"$tmp/s.json" && mv "$tmp/s.json" "$h/.gemini/config/hooks.json"
+doc && fail "doctor passed a missing agy hook"; case "$out" in *"fail agy: no hook for Stop"*) ;; *) fail "doctor on missing agy hook: $out" ;; esac
 inst
 inst --remove
 [ "$(cat "$h/.tmux.conf")" = 'set -g mouse on' ] || fail "install.sh --remove left: $(cat "$h/.tmux.conf")"
 [ -e "$h/.config/tmux/agents" ] && fail "install.sh --remove left the link"
 [ "$(jq -cS . "$h/.claude/settings.json")" = "$(jq -cS . <<<"$mine")" ] || fail "claude --remove left: $(jq -c . "$h/.claude/settings.json")"
 [ "$(jq -cS . "$h/.codex/hooks.json")" = "$(jq -cS . <<<"$mine")" ] || fail "codex --remove left: $(jq -c . "$h/.codex/hooks.json")"
+[ "$(jq -cS . "$h/.gemini/config/hooks.json")" = "$(jq -cS . <<<"$amine")" ] || fail "agy --remove left: $(jq -c . "$h/.gemini/config/hooks.json")"
 [ "$(jq -cS . "$h/.gemini/settings.json")" = "$(jq -cS . <<<"$gmine")" ] || fail "gemini --remove left: $(jq -c . "$h/.gemini/settings.json")"
 [ -e "$h/.copilot/hooks/agent-state.json" ] && fail "install.sh --remove left the copilot hooks"
 [ -e "$h/.pi/agent/extensions/agent-state.ts" ] && fail "install.sh --remove left the pi extension"

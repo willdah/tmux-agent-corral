@@ -5,8 +5,8 @@
 #
 # Puts the panel at ~/.config/tmux/agents (piped in, it clones or updates it
 # there; run from a clone, it links that clone), wires up whichever agents are
-# installed (Claude Code, Copilot CLI, Codex CLI and Gemini CLI hooks, the Pi
-# extension), adds a marked block to your tmux.conf and reloads a running
+# installed (Claude Code, Copilot CLI, Codex CLI, Antigravity CLI and
+# deprecated Gemini CLI hooks, the Pi extension), adds a marked block to your tmux.conf and reloads a running
 # tmux. Idempotent.
 #
 #   --remove        take the hooks, links and tmux.conf block out again

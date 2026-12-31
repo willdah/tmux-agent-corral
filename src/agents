@@ -555,7 +555,7 @@ list() {
       k="$(keymap | awk '$1 == "new" { print $2 }')"
       s="${k:+Press $k to start one, or run}"
       printf -- '-\t  %sno agents yet%s' "$TEXT" "$R"
-      printf '%s claude, copilot, pi, codex or gemini in any pane.\n' "${s:-Run}" |
+      printf '%s claude, copilot, pi, codex or agy in any pane.\n' "${s:-Run}" |
         fold -s -w $(( cols > 24 ? cols - 2 : 22 )) | while IFS= read -r s; do printf '%s  %s%s%s' "$sep" "$DIM" "${s% }" "$R"; done
     fi
     end; [ -z "${NUL:-}" ] || gap=$'\n'

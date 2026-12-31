@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# harnesses/agy/install [--remove|--check] [hooks.json]
+#
+# Merges Antigravity CLI's lifecycle hooks into ~/.gemini/config/hooks.json
+# under the named hook "tmux-agent-corral". Unlike Claude, Codex and Gemini,
+# Antigravity's hooks.json maps top-level hook names to flat event arrays
+# (SessionStart, PreInvocation, Stop) and matcher-grouped tool arrays
+# (PreToolUse, PostToolUse), and expects valid JSON on stdout. Other named
+# hooks in the file are left alone. Idempotent.
+#
+#   --remove   take the tmux-agent-corral hook out again
+#   --check    only look: an "ok <what>" or "fail <what>" line per finding on
+#              stdout, for the doctor; exits 1 on a fail
+#   file       a file other than ~/.gemini/config/hooks.json
+set -euo pipefail
+
+# shellcheck source=src/common.sh
+. "$(cd -P "$(dirname "${BASH_SOURCE[0]}")/../../src" && pwd)/common.sh"
+
+remove=0 check=0
+case "${1:-}" in --remove) remove=1; shift ;; --check) check=1; shift ;; esac
+f="${1:-$HOME/.gemini/config/hooks.json}"
+cmd="$AGENTS_HOME/src/agent-state"
+key="tmux-agent-corral"
+events=(SessionStart PreInvocation PreToolUse PostToolUse Stop)
+
+if [ $check = 1 ]; then
+  bad=0
+  if ! have="$(jq -r --arg k "$key" '
+        (.[$k] // {}) | to_entries[]
+        | select(
+            (.value | type == "array") and (
+              any(.value[]?; (.command // "") | test("agent-state")) or
+              any(.value[]?.hooks[]?; (.command // "") | test("agent-state"))
+            )
+          )
+        | .key' "$f" 2>/dev/null)"; then
+    echo "fail can't read $f; run install.sh"; exit 1
+  fi
+  missing=''
+  for e in "${events[@]}"; do
+    grep -qx "$e" <<<"$have" || missing+=" $e"
+  done
+  if [ -z "$have" ]; then echo "fail no hooks in $f; run install.sh"; bad=1
+  elif [ -n "$missing" ]; then echo "fail no hook for$missing in $f; run install.sh"; bad=1
+  elif [ "$(jq --arg k "$key" '.[$k].enabled' "$f")" = false ]; then echo "fail $key is disabled in $f"; bad=1
+  else echo "ok hooks in $f"; fi
+  while read -r p; do
+    [ -x "$p" ] || { echo "fail the hooks call $p, which isn't there; run install.sh"; bad=1; }
+  done < <(jq -r --arg k "$key" '
+             (.[$k] // {}) | to_entries[] | select(.value | type == "array") | .value[]
+             | ((.command // empty), (.hooks[]?.command // empty))
+             | select(test("agent-state"))' "$f" 2>/dev/null |
+           sed -n 's/^"\([^"]*\)".*/\1/p' | sort -u)
+  exit "$bad"
+fi
+[ $remove = 0 ] || [ -f "$f" ] || exit 0
+
+command -v jq >/dev/null 2>&1 || die "jq not found (brew install jq)"
+mkdir -p "$(dirname "$f")"
+[ -s "$f" ] || printf '{}\n' >"$f"
+
+tmp="$(mktemp "$f.XXXXXX")"
+trap 'rm -f "$tmp"' EXIT
+
+jq --arg cmd "$cmd" --arg k "$key" --argjson remove "$remove" '
+  def handler(state; out):
+    {type: "command", command: "\"\($cmd)\" \(state) agy; printf \u0027\(out)\\n\u0027", timeout: 5};
+
+  if $remove == 1 then del(.[$k])
+  else
+    .[$k] = {
+      SessionStart:  [handler("idle"; "{}")],
+      PreInvocation: [handler("running"; "{}")],
+      PreToolUse:    [{matcher: "ask_question", hooks: [handler("input"; "{\"decision\":\"allow\"}")]}],
+      PostToolUse:   [{matcher: "*",            hooks: [handler("running"; "{}")]}],
+      Stop:          [handler("done"; "{}")]
+    }
+  end
+' "$f" >"$tmp" || die "could not update $f (is it valid JSON?)"
+
+if cmp -s "$tmp" "$f"; then
+  ok "agy agent hooks already $([ $remove = 1 ] && echo removed || echo installed) in $f"
+  exit 0
+fi
+
+cp "$f" "$f.bak"
+mv "$tmp" "$f"
+ok "agy agent hooks $([ $remove = 1 ] && echo removed from || echo installed in) $f (previous copy: $f.bak)"

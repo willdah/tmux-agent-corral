@@ -20,5 +20,15 @@ SessionEnd   logout            clear
 SessionEnd   prompt_input_exit clear
 SessionEnd   other             clear'
 
-exec "$(cd -P "$(dirname "${BASH_SOURCE[0]}")/../../src" && pwd)/hooks-json" \
-  gemini "$HOME/.gemini/settings.json" 5000 "$EVENTS" "$@"
+src="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/../../src" && pwd)"
+case "${1:-}" in
+  --remove) exec "$src/hooks-json" gemini "$HOME/.gemini/settings.json" 5000 "$EVENTS" "$@" ;;
+  --check)
+    bad=0
+    "$src/hooks-json" gemini "$HOME/.gemini/settings.json" 5000 "$EVENTS" "$@" || bad=1
+    echo "warn Gemini CLI is deprecated in favor of Antigravity CLI (agy)"
+    exit "$bad" ;;
+  *)
+    "$src/hooks-json" gemini "$HOME/.gemini/settings.json" 5000 "$EVENTS" "$@"
+    printf '\033[1;33mnote\033[0m Gemini CLI is deprecated in favor of Antigravity CLI (agy)\n' >&2 ;;
+esac

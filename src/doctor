@@ -61,7 +61,7 @@ for h in $(harnesses); do
     fail "$h: $HOOK_LINK points at $(readlink "$HOOK_LINK" || echo 'a file of its own'), not $dest/harnesses/$h/$HOOK; run install.sh"
   else ok "$h: $HOOK_LINK"; fi
 done
-[ "$found" = 1 ] || warn "no Claude Code, Copilot CLI, Pi, Codex CLI or Gemini CLI found; other agents report through agent-state"
+[ "$found" = 1 ] || warn "no Claude Code, Copilot CLI, Pi, Codex CLI, Antigravity CLI or Gemini CLI found; other agents report through agent-state"
 
 # The tmux server.
 if ! tmux info >/dev/null 2>&1; then

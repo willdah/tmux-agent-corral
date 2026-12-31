@@ -15,7 +15,7 @@
 
 <p align="center"><img src="https://github.com/user-attachments/assets/fcbc1755-7b13-4608-9c29-baec588c8435" alt="An agent in another tmux session stops on a permission prompt; the panel, grouped by session, approves it and jumps to a finished agent, then docks and follows across windows and sessions" width="880"></p>
 
-Claude Code, Copilot CLI, Pi, Codex CLI and Gemini CLI sessions, in any tmux session, window or pane, report their state to tmux. You see at a glance which agent needs you, which are working, and which have finished, then jump to it, approve it, message it or interrupt it from one panel.
+Claude Code, Copilot CLI, Pi, Codex CLI and Antigravity CLI (`agy`) sessions (plus deprecated Gemini CLI), in any tmux session, window or pane, report their state to tmux. You see at a glance which agent needs you, which are working, and which have finished, then jump to it, approve it, message it or interrupt it from one panel.
 
 ## Features
 
@@ -29,7 +29,7 @@ Claude Code, Copilot CLI, Pi, Codex CLI and Gemini CLI sessions, in any tmux ses
 - tmux 3.3+ (tested on 3.7)
 - [fzf](https://github.com/junegunn/fzf) 0.73+
 - bash, git, jq, curl
-- At least one of: [Claude Code](https://claude.com/claude-code), [Copilot CLI](https://github.com/github/copilot-cli), [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent), [Codex CLI](https://github.com/openai/codex), [Gemini CLI](https://github.com/google-gemini/gemini-cli). Any other harness can join; see [Scripting and other agents](docs/scripting.md).
+- At least one of: [Claude Code](https://claude.com/claude-code), [Copilot CLI](https://github.com/github/copilot-cli), [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent), [Codex CLI](https://github.com/openai/codex), [Antigravity CLI (`agy`)](https://antigravity.google) (legacy [Gemini CLI](https://github.com/google-gemini/gemini-cli) is deprecated, still supported while installed). Any other harness can join; see [Scripting and other agents](docs/scripting.md).
 
 ## Install
 
@@ -69,8 +69,8 @@ Inside the panel:
 |-----|--------|
 | `↵` | jump to the agent (the popup closes; the docked panel keeps focus) |
 | `y` | approve: sends Enter, and only to an agent that is waiting; it then shows as working |
-| `Y` | always allow: picks the dialog's "yes, and don't ask again" (`2` to Claude and Copilot, `a` to Codex), only to an agent that is waiting; it reads working at once. Pi and Gemini have none, so the panel says so |
-| `N` | deny: rejects the dialog (Escape to Claude and Gemini, `3` to Copilot, `n` to Codex), only to an agent that is waiting; it reads idle, as the agent then waits for your next prompt. Pi has none, so the panel says so |
+| `Y` | always allow: picks the dialog's "yes, and don't ask again" (`2` to Claude and Copilot, `a` to Codex), only to an agent that is waiting; it reads working at once. Pi, Antigravity and Gemini have none, so the panel says so |
+| `N` | deny: rejects the dialog (Escape to Claude, Antigravity and Gemini, `3` to Copilot, `n` to Codex), only to an agent that is waiting; it reads idle, as the agent then waits for your next prompt. Pi has none, so the panel says so |
 | `m` | type a message to it, right in the panel (↵ sends, esc cancels); not to one waiting on you, where it would answer the question |
 | `s` | stop: sends Escape (C-c to Copilot), and only to an agent that is working |
 | `n` | give it a name, starting from the one it shows (empty resets to the agent's own title); on a heading, rename its group if it is one of yours (onto another of yours merges the two), else its tmux session |

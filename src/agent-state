@@ -22,8 +22,8 @@
 #                 the panel's cached project lookup and diff stat; cleared
 #                 here too
 #   @agent_note   a line the panel shows under the row (note, or the wait
-#                 reason a hook's JSON gives as `input` comes in: its message, or
-#                 Codex's tool_input.description)
+#                 reason a hook's JSON gives as `input` comes in: its message,
+#                 Codex's tool_input.description, or agy's ask_question prompt)
 #   @agent_note_auto
 #                 set when that note came from a hook: it goes as the pane
 #                 leaves input. A note from `note` stays until changed
@@ -177,8 +177,8 @@ esac
 state="${1:-}"
 p="$TMUX_PANE"
 json=''
-if [ ! -t 0 ]; then   # drain hook JSON on stdin so the writer never blocks; input keeps its message, running its tool call
-  case "$state" in input|running) json="$(cat 2>/dev/null)" || true ;; *) cat >/dev/null 2>&1 ;; esac
+if [ ! -t 0 ]; then   # drain hook JSON on stdin so the writer never blocks; input keeps its message, running its tool call, done checks for cancel
+  case "$state" in input|running|done) json="$(cat 2>/dev/null)" || true ;; *) cat >/dev/null 2>&1 ;; esac
 fi
 
 case "$state" in
@@ -189,6 +189,12 @@ case "$state" in
          set -pu -t "$p" @agent_pr 2>/dev/null
     ;;
   input|running|done|idle)
+    # Antigravity's Stop hook fires on Escape too, with terminationReason
+    # USER_CANCELED: treat a canceled turn as idle, not a finished turn.
+    if [ "$state" = done ] && [[ "$json" == *USER_CANCELED* ]] &&
+       [ "$(jq -r '.terminationReason // empty' <<<"$json" 2>/dev/null)" = USER_CANCELED ]; then
+      state=idle
+    fi
     # A tool call that created a pull request came back with its URL: keep it
     # (@agent_pr). Only a creating call's own result counts (its command, or
     # an MCP tool's name), not a URL some file or listing held, and only URL
@@ -207,7 +213,7 @@ case "$state" in
     more=(\; set -pu -t "$p" @agent_screen)
     # A hook's note is its wait reason: it goes when the wait does, and never replaces yours.
     if [ "$state" != input ]; then [ -z "$auto" ] || more+=(\; set -pu -t "$p" @agent_note \; set -pu -t "$p" @agent_note_auto)
-    elif [ -z "$note" ] && [ -n "$json" ] && msg="$(jq -r '.message // .tool_input.description? // empty' <<<"$json" 2>/dev/null)" && [ -n "$msg" ]; then
+    elif [ -z "$note" ] && [ -n "$json" ] && msg="$(jq -r '.message // .tool_input.description? // (.toolCall.args.questions[0].question)? // empty' <<<"$json" 2>/dev/null)" && [ -n "$msg" ]; then
       more+=(\; set -p -t "$p" @agent_note "${msg//[$'\t\n\r\037']/ }" \; set -p -t "$p" @agent_note_auto 1)
     fi
     tmux set -p -t "$p" @agent "${2:-claude}" \; \
