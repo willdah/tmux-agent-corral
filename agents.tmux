@@ -108,7 +108,8 @@ set -goq @agents_launch_claude  claude
 set -goq @agents_launch_copilot copilot
 set -goq @agents_launch_pi      pi
 set -goq @agents_launch_codex   codex
-set -goq @agents_launch_gemini  gemini
+set -goq @agents_launch_agy     agy
+set -goq @agents_launch_gemini  gemini   # deprecated in favor of agy
 set -goq @agents_launch_default ""
 
 # How to tell you that an agent needs you or finished, when no client is

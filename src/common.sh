@@ -19,8 +19,16 @@ warn() { printf '\033[1;33mwarn\033[0m %s\n' "$*" >&2; }
 # atleast <version> <minimum>
 atleast() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -1)" = "$2" ]; }
 
-# has_agent <name>: the agent looks installed (its command, or its config dir).
-has_agent() { command -v "$1" >/dev/null 2>&1 || [ -d "$HOME/.$1" ]; }
+# has_agent <name>: the agent looks installed (its command, or its config).
+# agy and gemini share ~/.gemini, so each checks its own path under it.
+has_agent() {
+  command -v "$1" >/dev/null 2>&1 && return 0
+  case "$1" in
+    agy)    [ -d "$HOME/.gemini/antigravity-cli" ] ;;
+    gemini) [ -f "$HOME/.gemini/settings.json" ] ;;
+    *)      [ -d "$HOME/.$1" ] ;;
+  esac
+}
 
 # fzfcolour <var> <colour>: a tmux colour (colourN, #rrggbb, one of the 16
 # names, or a bare index) as fzf's --color takes it: an index, or #rrggbb.
